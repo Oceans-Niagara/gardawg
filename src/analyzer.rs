@@ -97,6 +97,7 @@ struct WalkContext {
     in_async: bool,
     in_batch_guard: bool,
     in_rust_test_mod: bool,
+    in_py_test_fn: bool,
     loop_hz_inferred: Option<f64>,
     has_timeout_in_file: bool,
     has_http_timeout_in_file: bool,
@@ -208,7 +209,28 @@ pub fn scan_workspace(root: &Path, opts: &ScanOptions<'_>) -> anyhow::Result<Uni
             files.push((root.to_path_buf(), rel, lang));
         }
     } else {
-        for entry in WalkBuilder::new(root).hidden(true).git_ignore(true).build().flatten() {
+        for entry in WalkBuilder::new(root)
+            .hidden(true)
+            .git_ignore(true)
+            .filter_entry(|e| {
+                if e.depth() == 0 {
+                    return true;
+                }
+                if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                    if let Some(name) = e.file_name().to_str() {
+                        if matches!(
+                            name,
+                            "target" | "node_modules" | ".venv" | "venv" | "__pycache__" | "dist" | "build" | ".next" | ".git"
+                        ) {
+                            return false;
+                        }
+                    }
+                }
+                true
+            })
+            .build()
+            .flatten()
+        {
             if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
                 continue;
             }
@@ -248,6 +270,46 @@ pub fn scan_workspace(root: &Path, opts: &ScanOptions<'_>) -> anyhow::Result<Uni
     })
 }
 
+fn mask_arduino_attr_macros(source: &str) -> std::borrow::Cow<'_, str> {
+    const MACROS: &[&str] = &[
+        "RTC_DATA_ATTR",
+        "RTC_RODATA_ATTR",
+        "RTC_NOINIT_ATTR",
+        "IRAM_ATTR",
+        "DRAM_ATTR",
+        "ICACHE_RAM_ATTR",
+        "ICACHE_FLASH_ATTR",
+        "PROGMEM",
+    ];
+    if !MACROS.iter().any(|m| source.contains(m)) {
+        return std::borrow::Cow::Borrowed(source);
+    }
+    let bytes = source.as_bytes();
+    let mut out = bytes.to_vec();
+    for mac in MACROS {
+        let mb = mac.as_bytes();
+        let mut i = 0;
+        while i + mb.len() <= bytes.len() {
+            if &bytes[i..i + mb.len()] == mb {
+                let left_ok = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+                let right_ok = i + mb.len() == bytes.len()
+                    || !(bytes[i + mb.len()].is_ascii_alphanumeric() || bytes[i + mb.len()] == b'_');
+                let line_start = bytes[..i].iter().rposition(|&b| b == b'\n').map(|p| p + 1).unwrap_or(0);
+                let on_pp_line = source[line_start..i].trim_start().starts_with('#');
+                if left_ok && right_ok && !on_pp_line {
+                    for b in &mut out[i..i + mb.len()] {
+                        *b = b' ';
+                    }
+                    i += mb.len();
+                    continue;
+                }
+            }
+            i += 1;
+        }
+    }
+    std::borrow::Cow::Owned(String::from_utf8(out).unwrap_or_else(|_| source.to_string()))
+}
+
 pub fn analyze_source(
     source: &str,
     lang: Lang,
@@ -283,8 +345,13 @@ pub fn analyze_source(
             .map_err(|e| anyhow::anyhow!("JavaScript grammar error: {e}"))?,
     }
 
+    let parse_source = if lang == Lang::Cpp {
+        mask_arduino_attr_macros(source)
+    } else {
+        std::borrow::Cow::Borrowed(source)
+    };
     let tree = parser
-        .parse(source, None)
+        .parse(parse_source.as_ref(), None)
         .ok_or_else(|| anyhow::anyhow!("Tree-sitter failed to parse {file_label}"))?;
 
     let mut findings = Vec::new();
@@ -368,6 +435,7 @@ pub fn analyze_source(
         in_async: false,
         in_batch_guard: false,
         in_rust_test_mod: false,
+        in_py_test_fn: false,
         loop_hz_inferred: None,
         has_timeout_in_file,
         has_http_timeout_in_file,
@@ -754,6 +822,17 @@ fn walk_node(
     let text = node.utf8_text(source.as_bytes()).unwrap_or("");
 
     // Detect #[cfg(test)] mod tests in Rust
+    let enters_py_test_fn = lang == Lang::Python
+        && kind == "function_definition"
+        && node
+            .child_by_field_name("name")
+            .and_then(|n| n.utf8_text(source.as_bytes()).ok())
+            .map(|name| {
+                let l = name.to_ascii_lowercase();
+                l.starts_with("test_") || l.contains("selftest") || l.contains("self_test")
+            })
+            .unwrap_or(false);
+
     let enters_rust_test = lang == Lang::Rust
         && kind == "mod_item"
         && node
@@ -816,6 +895,7 @@ fn walk_node(
         in_async: if is_fn_boundary { is_async_fn } else { ctx.in_async || is_async_fn },
         in_batch_guard: inherited_batch_guard || is_batch_if_guard(node, source),
         in_rust_test_mod: ctx.in_rust_test_mod || enters_rust_test,
+        in_py_test_fn: ctx.in_py_test_fn || enters_py_test_fn,
         loop_hz_inferred: inferred_hz,
         has_timeout_in_file: ctx.has_timeout_in_file,
         has_http_timeout_in_file: ctx.has_http_timeout_in_file,
@@ -930,7 +1010,7 @@ fn inspect_gardawg_node(
                         .child_by_field_name("value")
                         .and_then(|n| n.utf8_text(source.as_bytes()).ok())
                         .unwrap_or("");
-                    if !is_rust_let_underscore_exempt(val_txt) {
+                    if !is_rust_let_underscore_exempt(val_txt) && !is_rust_fmt_write(val_txt, source) {
                         let is_io_risk = is_rust_critical_io_expr(val_txt);
                         if is_io_risk || pedantic {
                             push_finding(
@@ -1036,7 +1116,8 @@ fn inspect_gardawg_node(
                 }
             }
 
-            // GR004: except ...: pass
+            // GR004: except ...: pass (always flag bare `except:` and broad `Exception`/`BaseException`;
+            // exempt typed handlers in cleanup, KeyboardInterrupt, and tests/self-tests)
             if kind == "except_clause" {
                 let body_txt = node
                     .children(&mut node.walk())
@@ -1045,14 +1126,62 @@ fn inspect_gardawg_node(
                     .unwrap_or("")
                     .trim();
                 if body_txt == "pass" {
-                    push_finding(
-                        findings, source, lang, "GR004-SWALLOWED-ERR-PY", "gardawg-ast",
-                        Severity::Error, "high", file_label, line, col, snippet.clone(),
-                        "`except ...: pass` silently swallows failures.".into(),
-                        None,
-                        Some("Log and handle or re-raise the exception:\n```python\nimport logging\n\nexcept OSError as exc:\n    logging.warning(\"I/O error: %s\", exc)\n```".into()),
-                        None,
-                    );
+                    let header = text.split(':').next().unwrap_or("").trim();
+                    let catches_broad = header == "except"
+                        || header
+                            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                            .any(|tok| matches!(tok, "Exception" | "BaseException"));
+                    let exempt = if catches_broad {
+                        false
+                    } else {
+                        let is_kb_interrupt = header.contains("KeyboardInterrupt");
+                        let in_test = ctx.in_py_test_fn || is_test_or_example_path(file_label);
+                        let is_cleanup_exc =
+                            header.contains("FileNotFoundError") || header.contains("ProcessLookupError");
+                        let (has_else, try_is_cleanup) = node
+                            .parent()
+                            .filter(|p| p.kind() == "try_statement")
+                            .map(|p| {
+                                let mut has_else = false;
+                                let mut try_cleanup = false;
+                                let mut w = p.walk();
+                                for ch in p.children(&mut w) {
+                                    if ch.kind() == "else_clause" {
+                                        has_else = true;
+                                    } else if ch.kind() == "block" {
+                                        let bt = ch
+                                            .utf8_text(source.as_bytes())
+                                            .unwrap_or("")
+                                            .to_ascii_lowercase();
+                                        if bt.contains("unlink")
+                                            || bt.contains(".remove(")
+                                            || bt.contains("os.remove")
+                                            || bt.contains("rmtree")
+                                            || bt.contains("rmdir")
+                                            || bt.contains(".close(")
+                                            || bt.contains("shutdown(")
+                                            || bt.contains("kill(")
+                                            || bt.contains("terminate(")
+                                        {
+                                            try_cleanup = true;
+                                        }
+                                    }
+                                }
+                                (has_else, try_cleanup)
+                            })
+                            .unwrap_or((false, false));
+                        is_kb_interrupt || in_test || has_else || try_is_cleanup || is_cleanup_exc
+                    };
+                    if !exempt {
+                        push_finding(
+                            findings, source, lang, "GR004-SWALLOWED-ERR-PY", "gardawg-ast",
+                            Severity::Error, "high", file_label, line, col, snippet.clone(),
+                            "`except ...: pass` silently swallows failures.".into(),
+                            None,
+                            Some("Log and handle or re-raise the exception:\n```python\nimport logging\n\nexcept OSError as exc:\n    logging.warning(\"I/O error: %s\", exc)\n```".into()),
+                            None,
+                        );
+                    }
                 }
             }
 
@@ -1461,6 +1590,33 @@ fn is_rust_let_underscore_exempt(val: &str) -> bool {
     false
 }
 
+fn is_rust_fmt_write(val: &str, source: &str) -> bool {
+    let t = val.trim_start();
+    if !(t.starts_with("write!(") || t.starts_with("writeln!(")) {
+        return false;
+    }
+    if source.contains("fmt::Write") && !source.contains("io::Write") {
+        return true;
+    }
+    if let Some((_, rest)) = t.split_once('(') {
+        let target = rest
+            .split(',')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .trim_start_matches("&mut ")
+            .trim();
+        let tl = target.to_ascii_lowercase();
+        if matches!(
+            tl.as_str(),
+            "out" | "s" | "buf" | "dst" | "output" | "text" | "msg" | "line" | "hex" | "json"
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
 fn is_rust_critical_io_expr(val: &str) -> bool {
     let lower = val.to_ascii_lowercase();
     lower.contains("write")
@@ -1493,6 +1649,62 @@ fn missing_idempotency_nearby(src: &str, offset: usize) -> bool {
     }
     let window = src[start..end].to_ascii_lowercase();
     !(window.contains("idempotency") || window.contains("idempotent"))
+}
+
+fn is_radio_rf_profile(profile: &LinkProfile) -> bool {
+    let id = profile.id.as_ref();
+    id.starts_with("lora-") || id.starts_with("ble-") || id.starts_with("leo-sat")
+}
+
+fn is_uart_profile(profile: &LinkProfile) -> bool {
+    profile.id.as_ref().starts_with("uart-")
+}
+
+fn is_pc_receiver_file(file_label: &str) -> bool {
+    let lower = file_label.to_ascii_lowercase();
+    let fname = lower.rsplit(['/', '\\']).next().unwrap_or(&lower);
+    lower.contains("receiver")
+        || lower.contains("forwarder")
+        || lower.contains("gateway")
+        || lower.contains("bridge")
+        || fname.starts_with("forward")
+}
+
+fn is_pc_forwarder_call(callee: &str) -> bool {
+    let lower = callee.to_ascii_lowercase();
+    lower.starts_with("forwarder.")
+        || lower.starts_with("http_client.")
+        || lower.starts_with("requests.")
+        || lower.starts_with("httpx.")
+        || lower.starts_with("urllib.")
+        || lower.starts_with("ureq::")
+        || lower.starts_with("reqwest::")
+        || lower == "fetch"
+        || lower.ends_with(".fetch")
+}
+
+fn is_inside_local_disk_or_log(node: Node, source: &str) -> bool {
+    let mut cur = node.parent();
+    for _ in 0..4 {
+        let Some(p) = cur else { break };
+        if matches!(p.kind(), "call" | "call_expression" | "macro_invocation") {
+            let pt = p.utf8_text(source.as_bytes()).unwrap_or("").to_ascii_lowercase();
+            if pt.starts_with("print(")
+                || pt.contains("logging.")
+                || pt.contains("logger.")
+                || pt.contains("log_file.")
+                || pt.contains("jsonl")
+                || pt.contains("csv_file.")
+                || pt.contains("writeln!(")
+                || pt.contains("f.write(")
+                || pt.contains("fp.write(")
+            {
+                return true;
+            }
+        }
+        cur = p.parent();
+    }
+    false
 }
 
 fn is_non_network_sink_call(callee: &str, text: &str, ctx: &WalkContext) -> bool {
@@ -1540,6 +1752,9 @@ fn inspect_link_call(
     let pos = node.start_position();
     let line = pos.row + 1;
     let col = pos.column + 1;
+    if is_test_or_example_path(file_label) {
+        return;
+    }
     let snippet = text.lines().next().unwrap_or(text).trim().to_string();
 
     let callee = node
@@ -1574,7 +1789,11 @@ fn inspect_link_call(
         Lang::TypeScript | Lang::JavaScript => callee == "JSON.stringify",
     };
 
-    if is_json_ser && ctx.in_loop {
+    let suppress_json_on_link = (is_radio_rf_profile(profile) || is_uart_profile(profile))
+        && ((lang != Lang::Cpp && is_pc_receiver_file(file_label))
+            || is_inside_local_disk_or_log(node, source));
+
+    if is_json_ser && ctx.in_loop && !suppress_json_on_link {
         let estimated_json_bytes = 96;
         let budget = evaluate_payload(profile, estimated_json_bytes, effective_hz);
         let sev = if budget.exceeds_effective_capacity { Severity::Error } else { Severity::Warning };
@@ -1582,7 +1801,7 @@ fn inspect_link_call(
 
         let fix = match lang {
             Lang::Python => format!(
-                "Pack binary frames (<= {safe_bytes} B for {}) with `struct.pack` + sequence/CRC:\n```python\nframe = struct.pack('<BHH', seq & 0xFF, temp_x10, volt_mv)\nframe += struct.pack('<H', zlib.crc32(frame) & 0xFFFF)\n```",
+                "Pack binary frames (<= {safe_bytes} B for {}) with `struct.pack` + sequence/CRC16-CCITT:\n```python\nimport binascii, struct\nframe = struct.pack('<BHH', seq & 0xFF, temp_x10, volt_mv)\nframe += struct.pack('<H', binascii.crc_hqx(frame, 0xFFFF))\n```",
                 profile.id
             ),
             Lang::Rust => format!(
@@ -1633,7 +1852,7 @@ fn inspect_link_call(
             ),
             Some("Lossy RF Channel Integrity: silent bit flips & dropped frames corrupt unframed structs.".into()),
             Some(format!(
-                "Add a 1B sequence counter + 2B CRC16 (keep total <= {safe_bytes} B for {}):\n```python\npkt = struct.pack('<Bhh', seq & 0xFF, temp_x10, volt_mv)\npkt += struct.pack('<H', zlib.crc32(pkt) & 0xFFFF)\n```",
+                "Add a 1B sequence counter + 2B CRC16-CCITT (keep total <= {safe_bytes} B for {}):\n```python\nimport binascii, struct\npkt = struct.pack('<Bhh', seq & 0xFF, temp_x10, volt_mv)\npkt += struct.pack('<H', binascii.crc_hqx(pkt, 0xFFFF))\n```",
                 profile.id
             )),
             None,
@@ -1668,7 +1887,14 @@ fn inspect_link_call(
         }
     };
 
-    if is_send && ctx.in_loop && !is_non_network_sink_call(callee, text, ctx) {
+    let suppress_send_on_link = (lang == Lang::Cpp
+        && is_radio_rf_profile(profile)
+        && callee.starts_with("Serial"))
+        || ((is_radio_rf_profile(profile) || is_uart_profile(profile))
+            && lang != Lang::Cpp
+            && (is_pc_receiver_file(file_label) || is_pc_forwarder_call(callee)));
+
+    if is_send && ctx.in_loop && !suppress_send_on_link && !is_non_network_sink_call(callee, text, ctx) {
         let mut emitted_mtu = false;
         if let Some(lit_len) = extract_string_literal_len(text) {
             if lit_len > profile.max_payload_bytes {
@@ -1700,9 +1926,18 @@ fn inspect_link_call(
                 ),
                 Some("Framing Efficiency = payload / (payload + header_overhead)".into()),
                 Some(match lang {
-                    Lang::Cpp => format!(
-                        "Batch samples in a fixed C/C++ ring buffer (<= {safe_bytes} B) before transmitting:\n```c\nstatic uint8_t ring_buf[{safe_bytes}];\nstatic size_t ring_len = 0;\n// Inside loop: append sample bytes; flush once batch reaches MTU:\nif (ring_len + sample_len > sizeof(ring_buf)) {{ sendto(sock, ring_buf, ring_len, 0, addr, addrlen); ring_len = 0; }}\nmemcpy(&ring_buf[ring_len], sample, sample_len); ring_len += sample_len;\n```"
-                    ),
+                    Lang::Cpp => {
+                        let flush_stmt = if is_uart_profile(profile) {
+                            "Serial.write(ring_buf, ring_len);"
+                        } else if is_radio_rf_profile(profile) || file_label.to_ascii_lowercase().ends_with(".ino") {
+                            "LoRa.beginPacket(); LoRa.write(ring_buf, ring_len); LoRa.endPacket();"
+                        } else {
+                            "sendto(sock, ring_buf, ring_len, 0, addr, addrlen);"
+                        };
+                        format!(
+                            "Batch samples in a fixed C/C++ ring buffer (<= {safe_bytes} B) before transmitting:\n```c\nstatic uint8_t ring_buf[{safe_bytes}];\nstatic size_t ring_len = 0;\n// Inside loop: append sample bytes; flush once batch reaches MTU:\nif (ring_len + sample_len > sizeof(ring_buf)) {{ {flush_stmt} ring_len = 0; }}\nmemcpy(&ring_buf[ring_len], sample, sample_len); ring_len += sample_len;\n```"
+                        )
+                    }
                     Lang::Rust => format!(
                         "Batch samples in a reusable buffer (<= {safe_bytes} B) before transmitting:\n```rust\nbatch.extend_from_slice(&sample);\nif batch.len() >= {safe_bytes} {{\n    sock.send(&batch)?;\n    batch.clear();\n}}\n```"
                     ),
@@ -2024,21 +2259,42 @@ fn b() -> usize { "2".parse::<usize>().unwrap() }
     #[test]
     fn cpp_ring_buffer_remedy_and_js_timeout_dedup() {
         let lora = get_profile("lora-sf12").unwrap();
-        let ino = r#"
+        let uart = get_profile("uart-9600").unwrap();
+        let debug_ino = r#"
 void loop() {
     while (1) {
         Serial.println("x");
     }
 }
 "#;
-        let cpp_findings = analyze_source(ino, Lang::Cpp, "node.ino", Some(&lora), 1.0, false).unwrap();
-        let unbatched = cpp_findings
+        // Serial.* debug output should NOT fire on radio profiles (lora), only on UART
+        let lora_dbg = analyze_source(debug_ino, Lang::Cpp, "node.ino", Some(&lora), 1.0, false).unwrap();
+        assert!(!lora_dbg.iter().any(|f| f.rule_id == "UNBATCHED_SEND_IN_LOOP"), "Serial debug fired on lora: {lora_dbg:?}");
+
+        let uart_findings = analyze_source(debug_ino, Lang::Cpp, "node.ino", Some(&uart), 1.0, false).unwrap();
+        let unbatched = uart_findings
             .iter()
             .find(|f| f.rule_id == "UNBATCHED_SEND_IN_LOOP")
-            .expect("expected UNBATCHED_SEND_IN_LOOP");
+            .expect("expected UNBATCHED_SEND_IN_LOOP on uart-9600");
         let rem = unbatched.remediation.as_deref().unwrap_or("");
         assert!(rem.contains("ring_buf"), "expected C/C++ ring_buf snippet, got: {rem}");
+        assert!(rem.contains("Serial.write"), "expected Arduino Serial.write flush, got: {rem}");
+        assert!(!rem.contains("sendto("), "unexpected POSIX sendto in .ino snippet: {rem}");
         assert!(!rem.contains("```python"), "unexpected Python snippet for .ino");
+
+        let lora_ino = r#"
+void loop() {
+    LoRa.print("x");
+}
+"#;
+        let lora_tx = analyze_source(lora_ino, Lang::Cpp, "node.ino", Some(&lora), 1.0, false).unwrap();
+        let lora_unbatched = lora_tx
+            .iter()
+            .find(|f| f.rule_id == "UNBATCHED_SEND_IN_LOOP")
+            .expect("expected UNBATCHED_SEND_IN_LOOP for LoRa.print");
+        let lora_rem = lora_unbatched.remediation.as_deref().unwrap_or("");
+        assert!(lora_rem.contains("LoRa.write"), "expected LoRa flush snippet, got: {lora_rem}");
+        assert!(!lora_rem.contains("sendto("), "unexpected POSIX sendto in LoRa .ino snippet: {lora_rem}");
 
         let js = "async function ping(u) { return await fetch(u); }\n";
         let js_findings = analyze_source(js, Lang::JavaScript, "client.js", Some(&lora), 1.0, false).unwrap();
@@ -2071,6 +2327,93 @@ void loop() {
         let money_hits: Vec<_> = ts_f.iter().filter(|f| f.rule_id == "GR001-FLOAT-MONEY-TS").collect();
         assert_eq!(money_hits.len(), 1, "expected only `amount: number` to trigger GR001, got: {money_hits:?}");
         assert!(ts_f.iter().any(|f| f.rule_id == "GR004-SWALLOWED-ERR-TS"));
+    }
+
+    #[test]
+    fn v045_fp_reduction_and_snippet_fixes() {
+        // 1. ESP32 attribute macros in .ino do not trigger GR000
+        let esp_ino = r#"
+#ifndef RTC_DATA_ATTR
+#define RTC_DATA_ATTR
+#endif
+RTC_DATA_ATTR uint16_t seq = 0;
+const char msg[] PROGMEM = "ok";
+void IRAM_ATTR onRx() { seq++; }
+"#;
+        let esp_f = analyze_source(esp_ino, Lang::Cpp, "field_node.ino", None, 1.0, false).unwrap();
+        assert!(!esp_f.iter().any(|f| f.rule_id.starts_with("GR000")), "unexpected GR000 on ESP32 macros: {esp_f:?}");
+
+        // 2. GR004 Python: typed cleanup, KeyboardInterrupt, test/else-assert exempt; bare/Exception still fire
+        let py = r#"
+import os
+def cleanup(p):
+    try:
+        os.unlink(p)
+    except FileNotFoundError:
+        pass
+def run_loop():
+    try:
+        work()
+    except KeyboardInterrupt:
+        pass
+def selftest():
+    try:
+        decode(b"bad")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("missed")
+def bad_bare():
+    try:
+        risky()
+    except:
+        pass
+def bad_broad():
+    try:
+        risky()
+    except Exception:
+        pass
+"#;
+        let py_f = analyze_source(py, Lang::Python, "app.py", None, 1.0, false).unwrap();
+        let gr004_lines: Vec<usize> = py_f
+            .iter()
+            .filter(|f| f.rule_id == "GR004-SWALLOWED-ERR-PY")
+            .map(|f| f.start_line)
+            .collect();
+        assert_eq!(gr004_lines, vec![23, 28], "expected only bare/Exception except: pass to fire, got: {py_f:?}");
+
+        // 3. Rust fmt::Write into String buffer exempt from GR004
+        let rs = r#"
+use std::fmt::Write;
+pub fn esc(out: &mut String, c: char) {
+    let _ = write!(out, "\u{:04x}", c as u32);
+}
+"#;
+        let rs_f = analyze_source(rs, Lang::Rust, "src/protocol.rs", None, 1.0, false).unwrap();
+        assert!(!rs_f.iter().any(|f| f.rule_id == "GR004-SWALLOWED-ERR-RUST"), "unexpected GR004 on fmt::Write: {rs_f:?}");
+
+        // 4. PC-side receiver JSONL logging & forwarder send exempt on lora-sf12; CRC16 snippet uses binascii.crc_hqx
+        let lora = get_profile("lora-sf12").unwrap();
+        let rx_py = r#"
+import json
+def main(log_file, forwarder):
+    while True:
+        log_file.write(json.dumps({"ok": True}) + "
+")
+        forwarder.send(b"pkt")
+"#;
+        let rx_f = analyze_source(rx_py, Lang::Python, "receiver.py", Some(&lora), 1.0, false).unwrap();
+        assert!(rx_f.is_empty(), "PC receiver should not trigger link findings on lora-sf12: {rx_f:?}");
+
+        let node_py = "import json
+while True:
+    payload = json.dumps({'t': 1})
+";
+        let node_f = analyze_source(node_py, Lang::Python, "node.py", Some(&lora), 1.0, false).unwrap();
+        let json_f = node_f.iter().find(|f| f.rule_id == "JSON_IN_LOOP").expect("expected JSON_IN_LOOP");
+        let rem = json_f.remediation.as_deref().unwrap_or("");
+        assert!(rem.contains("binascii.crc_hqx"), "expected binascii.crc_hqx in snippet, got: {rem}");
+        assert!(!rem.contains("zlib.crc32"), "unexpected zlib.crc32 in snippet: {rem}");
     }
 }
 

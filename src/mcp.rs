@@ -66,7 +66,7 @@ pub async fn run_mcp_stdio(workspace: PathBuf, custom_profiles: Option<PathBuf>)
                         }
                     },
                     {
-                        "name": "gardawg_check",
+                        "name": "check",
                         "description": "Step 2 (Check every edit): Run unified single-pass AST + physical-layer link rules + external compiler/linter gate.",
                         "inputSchema": {
                             "type": "object",
@@ -154,7 +154,7 @@ async fn handle_tool_call(
             }
         }
 
-        "gardawg_check" => {
+        "check" | "gardawg_check" => {
             let target = args["path"]
                 .as_str()
                 .map(|p| workspace.join(p))

@@ -265,6 +265,22 @@ pub fn detect_workspace(workspace: &Path) -> DetectedWorkspace {
         .max_depth(Some(3))
         .hidden(true)
         .git_ignore(true)
+        .filter_entry(|e| {
+            if e.depth() == 0 {
+                return true;
+            }
+            if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                if let Some(name) = e.file_name().to_str() {
+                    if matches!(
+                        name,
+                        "target" | "node_modules" | ".venv" | "venv" | "__pycache__" | "dist" | "build" | ".next" | ".git"
+                    ) {
+                        return false;
+                    }
+                }
+            }
+            true
+        })
         .build()
         .flatten()
     {

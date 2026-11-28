@@ -246,7 +246,7 @@ pub fn render_agents_managed_block(cfg: &GardawgConfig) -> String {
     let mut bullets = vec![
         "### Mandatory 3-Step Definition of Done".to_string(),
         "1. **Budget first:** Before designing wire frames, structs, or telemetry loops, call `evaluate_payload` (or `gardawg budget --profile <id> --bytes <n> --hz <r>`) to confirm MTU & goodput ceilings.".to_string(),
-        "2. **Check every edit:** After every code edit, run `gardawg_check` (or `gardawg check`) and fix all reported issues until `findings_count == 0`.".to_string(),
+        "2. **Check every edit:** After every code edit, run `check` (or `gardawg check`) and fix all reported issues until `findings_count == 0`.".to_string(),
         "3. **Verify runtime:** Before finishing, run `verify_runtime` (or `gardawg verify`) against the target profile/proxy to confirm no hangs, dropped-packet crashes, or corrupted state.".to_string(),
         String::new(),
         "### Engineering Rules".to_string(),
