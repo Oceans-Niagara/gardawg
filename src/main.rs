@@ -328,9 +328,11 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             sync::sync_all(&workspace, &init_cfg, force)?;
 
             if link {
-                let prof_path = workspace.join("profiles.toml");
-                if !prof_path.exists() || force {
-                    std::fs::write(&prof_path, config::render_starter_profiles_toml())?;
+                if require_pro_with_key("Custom profiles.toml", cli.license_key.as_deref()).is_ok() {
+                    let prof_path = workspace.join("profiles.toml");
+                    if !prof_path.exists() || force {
+                        std::fs::write(&prof_path, config::render_starter_profiles_toml())?;
+                    }
                 }
                 let bud_path = workspace.join("budgets.toml");
                 if !bud_path.exists() || force {
