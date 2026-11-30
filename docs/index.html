@@ -13,7 +13,7 @@
       <a href="/" style="font-size: 0.9rem; opacity: 0.65; text-decoration: none; color: inherit;">Oceans Niagara, LLC</a>
       <nav>
         <a href="#quickstart">Quickstart</a>
-        <a href="./sandbox.html">LinkGuard Sandbox</a>
+        <a href="./sandbox.html">Gardawg Sandbox</a>
         <a href="#pricing">Pricing</a>
         <a href="https://github.com/oceans-niagara/gardawg">GitHub</a>
       </nav>
@@ -47,7 +47,7 @@
 
       <div class="actions">
         <a class="btn btn-solid" href="#quickstart">Install &amp; Quickstart</a>
-        <a class="btn" href="./sandbox.html">Try the LinkGuard sandbox</a>
+        <a class="btn" href="./sandbox.html">Try the Gardawg sandbox</a>
         <a class="btn" href="#pricing">Pro &amp; Team Keys</a>
         <a class="btn" href="https://github.com/oceans-niagara/gardawg/releases/latest">Download Binaries</a>
       </div>
@@ -64,8 +64,8 @@
         </div>
         <div class="tier">
           <div>
-            <h3>LinkGuard link analysis</h3>
-            <p>Check payload sizes, send rates, and framing overhead against real physical-layer limits: LoRa, BLE, Wi-Fi, LEO satellite, UART. Try it in your browser with the <a href="./sandbox.html">LinkGuard sandbox</a>, or run <code>gardawg budget</code> locally.</p>
+            <h3>Gardawg link analysis</h3>
+            <p>Check payload sizes, send rates, and framing overhead against real physical-layer limits: LoRa, BLE, Wi-Fi, LEO satellite, UART. Try it in your browser with the <a href="./sandbox.html">Gardawg sandbox</a>, or run <code>gardawg budget</code> locally.</p>
           </div>
         </div>
         <div class="tier">
@@ -88,7 +88,7 @@
 #   macOS:   chmod +x ./gardawg-macos-arm64 &amp;&amp; ./gardawg-macos-arm64 init &amp;&amp; ./gardawg-macos-arm64 check
 
 # Or build from source:
-cargo install --git https://github.com/oceans-niagara/gardawg
+cargo install gardawg
 gardawg init
 gardawg check --config gardawg.toml --format sarif
 gardawg budget --profile lora-sf12 --bytes 64 --hz 10
@@ -110,7 +110,7 @@ gardawg mcp</pre>
               <li>Local AST rules &amp; quality gates</li>
               <li><code>gardawg.toml</code>, SARIF &amp; seeded proxy</li>
               <li>Built-in RF &amp; serial profiles</li>
-              <li>LinkGuard browser sandbox</li>
+              <li>Gardawg browser sandbox</li>
             </ul>
           </div>
           <a class="btn" href="./sandbox.html" style="text-align:center;">Try Browser Sandbox</a>
@@ -157,7 +157,7 @@ gardawg mcp</pre>
 
   <script>
     // Keep the worker name unchanged in wrangler.toml so this URL stays valid.
-    const WORKER_CLAIM_URL = "https://linkguard-license-worker.linkguard-api.workers.dev/claim";
+    const WORKER_CLAIM_URL = "https://Gardawg-license-worker.Gardawg-api.workers.dev/claim";
     const RELEASES_URL = "https://github.com/oceans-niagara/gardawg/releases/latest";
     const sessionId = new URLSearchParams(window.location.search).get("session_id");
 
