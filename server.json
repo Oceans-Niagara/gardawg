@@ -1,0 +1,28 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.Oceans-Niagara/gardawg",
+  "title": "Gardawg",
+  "description": "Deterministic AI-code guardrails, physical-layer link analyzer, and seeded chaos proxy.",
+  "version": "0.4.7",
+  "repository": {
+    "url": "https://github.com/Oceans-Niagara/gardawg",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "cargo",
+      "identifier": "gardawg",
+      "version": "0.4.7",
+      "runtimeHint": "cargo",
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        }
+      ],
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}
