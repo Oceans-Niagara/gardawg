@@ -100,6 +100,36 @@ Gardawg itself is 100% offline — your host coding CLI (OpenCode, Claude Code, 
 gardawg fix --model ollama/qwen2.5-coder:3b
 gardawg fix --model ollama/qwen2.5-coder:1.5b --file src/client.py --dry-run
 ```
+## Tools
+
+When run as an MCP server (`gardawg mcp`), Gardawg exposes the following four tools to AI coding agents:
+
+### `list_link_profiles`
+List physical-layer RF/serial link profiles (`lora-sf12`, `ble-1m`, `wifi-24g-congested`, `leo-sat`, `uart-9600`, plus licensed custom profiles).
+- **Parameters:** None
+
+### `evaluate_payload`
+**Step 1 (Budget first):** Compute Shannon ceiling, protocol goodput, MTU fragmentation, safe byte limit, and BER loss before writing wire framing code.
+- `profile` *(string, required)*: Physical link profile ID (e.g., `lora-sf12`, `ble-1m`, `wifi-24g-congested`, `leo-sat`, `uart-9600`).
+- `payload_bytes` *(integer, required)*: Payload size in bytes (minimum `1`).
+- `hz` *(number, required)*: Transmit rate in Hz (minimum `0.001`).
+
+### `check`
+**Step 2 (Check every edit):** Run unified single-pass AST + physical-layer link rules + external compiler/linter gate *(alias: `gardawg_check`)*.
+- `path` *(string, optional)*: Subpath or file to scan.
+- `profile` *(string, optional)*: RF/serial link profile ID (e.g., `lora-sf12`).
+- `hz` *(number, optional, default `10.0`)*: Assumed transmit rate in Hz.
+- `ast_only` *(boolean, optional, default `false`)*: Run only AST rules without external compiler/linter gates.
+- `pedantic` *(boolean, optional, default `false`)*: Enable pedantic rule checks.
+
+### `verify_runtime`
+**Step 3 (Verify runtime):** Run an automated black-box smoke test through the impairment/chaos proxy and return structured runtime diagnostics *(alias: `smoke_test`)*.
+- `command` *(string, required)*: Shell command to run (e.g., `"python app.py"`).
+- `profile` *(string, optional)*: Physical link profile ID (e.g., `lora-sf12`, `ble-1m`).
+- `upstream` *(string, optional)*: Target `host:port` to proxy to (e.g., `127.0.0.1:8080`).
+- `probe_path` *(string, optional)*: HTTP path to probe through the chaos proxy (e.g., `/health`).
+- `duration_secs` *(integer, optional, default `4`)*: Duration of the smoke test in seconds.
+- `udp` *(boolean, optional, default `false`)*: Use UDP proxy mode instead of TCP/HTTP.
 
 ## Licensing
 
