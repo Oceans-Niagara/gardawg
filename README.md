@@ -131,6 +131,9 @@ List physical-layer RF/serial link profiles (`lora-sf12`, `ble-1m`, `wifi-24g-co
 - `duration_secs` *(integer, optional, default `4`)*: Duration of the smoke test in seconds.
 - `udp` *(boolean, optional, default `false`)*: Use UDP proxy mode instead of TCP/HTTP.
 
+
+See [BENCHMARKS.md](BENCHMARKS.md) for latency measurements (`45 ms` median `check`) and a 46-run controlled agent evaluation (`0/5` -> `5/5` bilateral CRC-16/CCITT-FALSE and binary framing on constrained UART/LoRa tasks).
+
 ## Licensing
 
 Offline Ed25519-signed keys (`LG1...`), verified locally with zero network calls. Perpetual, one-time purchase.
