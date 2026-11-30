@@ -6,7 +6,7 @@ default-run = "gardawg"
 description = "Unified deterministic AI code guardrails, physical-layer link analyzer & chaos/impairment proxy"
 homepage = "https://oceansniagara.com"
 license = "AGPL-3.0-only"
-publish = false
+publish = true
 
 [dependencies]
 anyhow = "1"

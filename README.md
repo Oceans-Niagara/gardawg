@@ -150,3 +150,5 @@ Verify anytime with `gardawg license`.
 * **Enterprise ($299+ — Unlimited Seats & CI):** everything in Team with `max_seats: null` (unlimited developers & CI runners), multi-profile matrix sweeps (`gardawg check --profile-matrix ble-1m,wifi-24g-congested,lora-sf12`), and organization-stamped SARIF audit headers (`Licensed to <Org> — Enterprise`).
 
 © 2026 Oceans Niagara, LLC • connect@oceansniagara.com
+
+<!-- mcp-name: io.github.Oceans-Niagara/gardawg -->
