@@ -284,6 +284,8 @@ pub async fn start_tcp_chaos_proxy(listen: SocketAddr, mut cfg: ChaosConfig) -> 
     Ok(())
 }
 
+#[allow(dead_code)]
+
 pub async fn serve_tcp_chaos_proxy(listener: TcpListener, mut cfg: ChaosConfig) -> anyhow::Result<()> {
     cfg.upstream = normalize_upstream(&cfg.upstream)?;
     let stats = Arc::new(ChaosStats::default());

@@ -182,8 +182,10 @@ pub fn all_profiles(custom_path: Option<&Path>) -> Result<Vec<LinkProfile>, Stri
     };
 
     if let Some(path) = resolved_path {
-        require_pro("Custom profiles.toml")?;
         let custom = load_custom_profiles(path)?;
+        if !custom.is_empty() {
+            require_pro("Custom profiles.toml")?;
+        }
         for cp in custom {
             if let Some(existing) = profiles.iter_mut().find(|p| p.id == cp.id) {
                 *existing = cp;

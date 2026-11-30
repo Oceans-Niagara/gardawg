@@ -1,4 +1,4 @@
-﻿use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -230,6 +230,8 @@ pub fn check_license_with_override(cli_key: Option<&str>) -> LicenseStatus {
         error: None,
     }
 }
+
+#[allow(dead_code)]
 
 pub fn check_license() -> LicenseStatus {
     check_license_with_override(None)

@@ -16,6 +16,7 @@ pub enum Severity {
 }
 
 impl Severity {
+    #[allow(dead_code)]
     pub fn rank(self) -> u8 {
         match self {
             Severity::Error => 1,
@@ -75,6 +76,8 @@ pub fn normalize_sarif_uri(path: &str) -> String {
     let forward = path.replace('\\', "/");
     forward.strip_prefix("./").unwrap_or(&forward).to_string()
 }
+
+#[allow(dead_code)]
 
 pub fn to_sarif(findings: &[Finding], failed_payloads: &[&PayloadCheckResult], config_path: Option<&Path>) -> Value {
     to_sarif_with_org(findings, failed_payloads, config_path, None)
@@ -178,7 +181,7 @@ pub fn to_sarif_with_org(
             "name": "gardawg",
             "version": env!("CARGO_PKG_VERSION"),
             "rules": rules,
-            "properties": { "licenseAudit": format!("Licensed to {org} — Enterprise") }
+            "properties": { "licenseAudit": format!("Licensed to {org} â€” Enterprise") }
         }),
         None => json!({
             "name": "gardawg",
@@ -191,7 +194,7 @@ pub fn to_sarif_with_org(
         "results": results
     });
     if let Some(org) = enterprise_org {
-        run["properties"] = json!({ "licensedTo": format!("Licensed to {org} — Enterprise") });
+        run["properties"] = json!({ "licensedTo": format!("Licensed to {org} â€” Enterprise") });
     }
     json!({
         "$schema": SARIF_SCHEMA,

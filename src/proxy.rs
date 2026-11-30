@@ -36,6 +36,7 @@ pub struct ProxySummary {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[allow(dead_code)]
 pub struct ProxyMetrics {
     pub timestamp_s: f64,
     pub profile_id: String,
@@ -55,6 +56,7 @@ pub struct ProxyMetrics {
 }
 
 impl ProxyMetrics {
+    #[allow(dead_code)]
     pub fn from_profile(profile: &LinkProfile) -> Self {
         Self {
             timestamp_s: 0.0,
@@ -132,6 +134,8 @@ impl LinkShaper {
             }),
         }
     }
+
+    #[allow(dead_code)]
 
     pub async fn update_profile(&self, new_profile: LinkProfile) {
         let mut st = self.state.lock().await;
@@ -229,6 +233,8 @@ impl LinkShaper {
     }
 }
 
+#[allow(dead_code)]
+
 pub fn spawn_metrics_sampler(
     shaper: Arc<LinkShaper>,
     metrics_tx: watch::Sender<ProxyMetrics>,
@@ -296,6 +302,8 @@ pub async fn run_proxy(
         ProxyTransport::Udp => run_udp_proxy(listen_addr, target_addr, shaper).await,
     }
 }
+
+#[allow(dead_code)]
 
 pub async fn run_proxy_live(
     listen_addr: &str,

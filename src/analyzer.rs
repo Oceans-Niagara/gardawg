@@ -37,6 +37,8 @@ impl Lang {
         }
     }
 
+    #[allow(dead_code)]
+
     pub fn from_name(name: &str) -> Option<Self> {
         match name.to_lowercase().as_str() {
             "py" | "python" => Some(Self::Python),
@@ -47,6 +49,8 @@ impl Lang {
             _ => None,
         }
     }
+
+    #[allow(dead_code)]
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -1809,7 +1813,7 @@ fn inspect_link_call(
                 profile.id
             ),
             Lang::Cpp => format!(
-                "Use a packed binary struct (<= {safe_bytes} B for {}) with CRC instead of text formatting:\n```c\nstruct __attribute__((packed)) Frame {{ uint8_t seq; int16_t temp_x10; uint16_t crc; }};\n```",
+                "Pack binary frames (<= {safe_bytes} B for {}) into an explicit byte array with CRC16-CCITT:\n```c\nuint8_t buf[5] = {{ seq, (uint8_t)(temp_x10 >> 8), (uint8_t)temp_x10, (uint8_t)(crc >> 8), (uint8_t)crc }};\n```",
                 profile.id
             ),
             Lang::TypeScript | Lang::JavaScript => format!(
