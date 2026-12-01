@@ -45,54 +45,144 @@ pub async fn run_mcp_stdio(workspace: PathBuf, custom_profiles: Option<PathBuf>)
                 "serverInfo": { "name": "gardawg", "version": env!("CARGO_PKG_VERSION") }
             })),
             "notifications/initialized" => continue,
-            "tools/list" => Ok(json!({
+                        "tools/list" => Ok(json!({
                 "tools": [
                     {
                         "name": "list_link_profiles",
-                        "description": "List physical-layer RF/serial link profiles (LoRa SF12, BLE 1M, Wi-Fi 2.4G, LEO sat, UART 9600, plus licensed custom profiles).",
-                        "inputSchema": { "type": "object", "properties": {} }
+                        "title": "List Physical-Layer Link Profiles",
+                        "description": "Retrieve all available physical-layer RF and serial link profiles (including built-in profiles such as lora-sf12, ble-1m, wifi-24g-congested, leo-sat, and uart-9600, plus any licensed custom profiles) along with their bandwidth, MTU, latency, and bit-error-rate parameters. Use this tool when you need valid profile IDs or physical link specifications before calling evaluate_payload, check, or verify_runtime.",
+                        "annotations": {
+                            "title": "List Physical-Layer Link Profiles",
+                            "readOnlyHint": true,
+                            "destructiveHint": false,
+                            "idempotentHint": true,
+                            "openWorldHint": false
+                        },
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {},
+                            "additionalProperties": false
+                        }
                     },
                     {
                         "name": "evaluate_payload",
-                        "description": "Step 1 (Budget first): Compute Shannon ceiling, protocol goodput, MTU fragmentation, safe byte limit, and BER loss before writing wire framing code.",
+                        "title": "Evaluate Payload Link Budget",
+                        "description": "Calculate physical-layer link budget metrics—including Shannon channel capacity ceiling, protocol goodput, MTU fragmentation count, safe maximum payload byte limit, airtime, and bit-error-rate (BER) packet loss—for a given payload size and transmission frequency. Use this before designing wire framing or serialization formats to verify that message sizes fit within link constraints; do not use this to scan source code files (use check instead).",
+                        "annotations": {
+                            "title": "Evaluate Payload Link Budget",
+                            "readOnlyHint": true,
+                            "destructiveHint": false,
+                            "idempotentHint": true,
+                            "openWorldHint": false
+                        },
                         "inputSchema": {
                             "type": "object",
                             "properties": {
-                                "profile": { "type": "string", "description": "e.g. lora-sf12, ble-1m, wifi-24g-congested, leo-sat, uart-9600" },
-                                "payload_bytes": { "type": "integer", "minimum": 1 },
-                                "hz": { "type": "number", "minimum": 0.001 }
+                                "profile": {
+                                    "type": "string",
+                                    "description": "Physical link profile identifier (for example: lora-sf12, ble-1m, wifi-24g-congested, leo-sat, or uart-9600). Call list_link_profiles to discover all valid IDs."
+                                },
+                                "payload_bytes": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "description": "Application payload size in bytes to transmit per packet (must be at least 1 byte)."
+                                },
+                                "hz": {
+                                    "type": "number",
+                                    "minimum": 0.001,
+                                    "description": "Packet transmission rate in Hertz (packets per second, minimum 0.001 Hz)."
+                                }
                             },
-                            "required": ["profile", "payload_bytes", "hz"]
+                            "required": ["profile", "payload_bytes", "hz"],
+                            "additionalProperties": false
                         }
                     },
                     {
                         "name": "check",
-                        "description": "Step 2 (Check every edit): Run unified single-pass AST + physical-layer link rules + external compiler/linter gate.",
+                        "title": "Run AST & Link-Aware Static Analysis",
+                        "description": "Scan source code files (Python, Rust, TypeScript, JavaScript, C, and C++/Arduino) using single-pass deterministic AST guardrails, physical-layer link rules, and optional external compiler or linter gates, returning structured findings and SARIF-compatible diagnostics. Use this after creating or editing code to catch missing timeouts, swallowed errors, money floats, hardcoded secrets, and link-budget violations without executing the program.",
+                        "annotations": {
+                            "title": "Run AST & Link-Aware Static Analysis",
+                            "readOnlyHint": true,
+                            "destructiveHint": false,
+                            "idempotentHint": true,
+                            "openWorldHint": false
+                        },
                         "inputSchema": {
                             "type": "object",
                             "properties": {
-                                "path": { "type": "string", "description": "Optional subpath or file to scan" },
-                                "profile": { "type": "string", "description": "Optional RF/serial link profile ID (e.g. lora-sf12)" },
-                                "hz": { "type": "number", "default": 10.0 },
-                                "ast_only": { "type": "boolean", "default": false },
-                                "pedantic": { "type": "boolean", "default": false }
-                            }
+                                "path": {
+                                    "type": "string",
+                                    "description": "Optional relative file path or subdirectory within the workspace to scan. Omit to scan the entire project."
+                                },
+                                "profile": {
+                                    "type": "string",
+                                    "description": "Optional RF or serial link profile ID (for example: lora-sf12, ble-1m, wifi-24g-congested, leo-sat, or uart-9600) used to enforce loop-send batching, framing, and timeout rules."
+                                },
+                                "hz": {
+                                    "type": "number",
+                                    "default": 10.0,
+                                    "minimum": 0.001,
+                                    "description": "Assumed transmit rate in Hertz used when evaluating physical-layer link rules (defaults to 10.0 Hz)."
+                                },
+                                "ast_only": {
+                                    "type": "boolean",
+                                    "default": false,
+                                    "description": "When true, run only built-in deterministic AST rules and skip external compiler or linter subprocess gates (defaults to false)."
+                                },
+                                "pedantic": {
+                                    "type": "boolean",
+                                    "default": false,
+                                    "description": "When true, enable stricter pedantic static-analysis rules in addition to default quality gates (defaults to false)."
+                                }
+                            },
+                            "additionalProperties": false
                         }
                     },
                     {
                         "name": "verify_runtime",
-                        "description": "Step 3 (Verify runtime): Run an automated black-box smoke test through the impairment/chaos proxy and return structured runtime diagnostics.",
+                        "title": "Verify Runtime Through Chaos Proxy",
+                        "description": "Execute a local command inside an isolated, time-bounded loopback impairment and chaos proxy that simulates packet loss, jitter, bandwidth caps, and latency for a target link profile, returning structured runtime diagnostics and pass/fail telemetry. Use this to smoke-test networked or serial client behavior under realistic link degradation; use check instead for static code analysis without execution.",
+                        "annotations": {
+                            "title": "Verify Runtime Through Chaos Proxy",
+                            "readOnlyHint": false,
+                            "destructiveHint": false,
+                            "idempotentHint": false,
+                            "openWorldHint": false
+                        },
                         "inputSchema": {
                             "type": "object",
                             "properties": {
-                                "command": { "type": "string", "description": "Shell command to run (e.g. 'python app.py')" },
-                                "profile": { "type": "string", "description": "Optional physical link profile (e.g. lora-sf12, ble-1m)" },
-                                "upstream": { "type": "string", "description": "Optional target host:port to proxy to (e.g. 127.0.0.1:8080)" },
-                                "probe_path": { "type": "string", "description": "Optional HTTP path to probe through chaos proxy (e.g. /health)" },
-                                "duration_secs": { "type": "integer", "default": 4 },
-                                "udp": { "type": "boolean", "default": false }
+                                "command": {
+                                    "type": "string",
+                                    "description": "Local shell command to launch the target application or test harness (for example: 'python app.py')."
+                                },
+                                "profile": {
+                                    "type": "string",
+                                    "description": "Optional physical link profile ID (for example: lora-sf12 or ble-1m) defining latency, jitter, bandwidth, and loss parameters."
+                                },
+                                "upstream": {
+                                    "type": "string",
+                                    "description": "Optional upstream target host and port to forward proxied traffic to (for example: '127.0.0.1:8080')."
+                                },
+                                "probe_path": {
+                                    "type": "string",
+                                    "description": "Optional HTTP endpoint path to actively probe through the impairment proxy during the test (for example: '/health')."
+                                },
+                                "duration_secs": {
+                                    "type": "integer",
+                                    "default": 4,
+                                    "minimum": 1,
+                                    "description": "Maximum duration in seconds to run the smoke test before terminating the process and collecting diagnostics (defaults to 4 seconds)."
+                                },
+                                "udp": {
+                                    "type": "boolean",
+                                    "default": false,
+                                    "description": "When true, route traffic over a UDP impairment proxy instead of TCP/HTTP (defaults to false)."
+                                }
                             },
-                            "required": ["command"]
+                            "required": ["command"],
+                            "additionalProperties": false
                         }
                     }
                 ]
