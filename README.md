@@ -1,4 +1,4 @@
-# Gardawg <img src="docs/assets/dawg.png" alt="Gardawg" height="44" align="absmiddle" />
+﻿# Gardawg <img src="docs/assets/dawg.png" alt="Gardawg" height="44" align="absmiddle" />
 
 **Link-aware static analysis, physical-layer airtime budgets, and seeded chaos proxies in one offline-first binary.**
 
@@ -135,6 +135,8 @@ List physical-layer RF/serial link profiles (`lora-sf12`, `ble-1m`, `wifi-24g-co
 See [BENCHMARKS.md](BENCHMARKS.md) for latency measurements (`45 ms` median `check`) and a 46-run controlled agent evaluation (`0/5` -> `5/5` bilateral CRC-16/CCITT-FALSE and binary framing on constrained UART/LoRa tasks).
 
 ## Licensing
+
+Gardawg is dual-licensed: the open-source codebase is licensed under the **GNU Affero General Public License v3.0 ([AGPL-3.0-only](LICENSE))**, while commercial licenses (**Pro**, **Team**, and **Enterprise**) without AGPL-3.0 copyleft obligations are available from Oceans Niagara, LLC at [oceansniagara.com](https://oceansniagara.com).
 
 Offline Ed25519-signed keys (`LG1...`), verified locally with zero network calls. Perpetual, one-time purchase.
 
