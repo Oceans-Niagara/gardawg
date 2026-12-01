@@ -142,8 +142,9 @@ function getInputs() {
     const text = $("play-payload-input").value;
     const rawBytes = Math.max(1, utf8Bytes(text));
     const logVal = parseFloat($("play-hz-slider").value || "-2.78");
-    const hz = Math.max(0.0001, Math.pow(10, logVal));
+    const hz = Math.min(50, Math.max(0.0001, Math.pow(10, logVal)));
     return { link, bytes: rawBytes, rawBytes, packedBytes: estimatePackedBinary(text), hz, encoding: "Raw UTF-8" };
+
   }
   const hz = Math.max(0.0001, parseFloat($("hz-number").value || "10"));
   if (state.source === "bytes") {
@@ -463,7 +464,7 @@ function render() {
   const base = state.compareIdx !== "" ? state.snapshots[Number(state.compareIdx)] : null;
   const overlaySnap = base && state.cmpMode === "overlay" ? base : null;
 
-  state.lastCtx = { ...r, profile, linkLabel: link.label, bytes, hz, encoding, kind };
+  state.lastCtx = { ...r, profile, linkMode: link.mode, linkLabel: link.label, bytes, hz, encoding, kind };
 
   if (state.view !== "play") {
     $("profile-notes").textContent = profile.notes || "";
@@ -491,7 +492,7 @@ function render() {
     $("simple-compare-row").classList.toggle("hidden", !showBaseBelow);
     if (showBaseBelow) {
       drawFrameDiagram($("simple-base-frame-canvas"), base.profile, base, base.bytes);
-      drawSweepChart($("simple-base-curve-canvas"), { mode: "custom", profile: base.profile }, base.bytes, base.hz, maxSweep);
+      drawSweepChart($("simple-base-curve-canvas"), { mode: base.linkMode || "custom", profile: base.profile }, base.bytes, base.hz, maxSweep);
       $("simple-base-left-cap").textContent = `Baseline: ${base.linkLabel} | ${base.encoding} (${base.bytes} B)`;
       $("simple-base-right-cap").textContent = `Baseline: ${fmtRate(base.required_wire_bps)} (${base.utilization_pct}% util)`;
     }
@@ -552,7 +553,7 @@ function render() {
     $("bench-compare-row").classList.toggle("hidden", !showBaseBelow);
     if (showBaseBelow) {
       drawFrameDiagram($("bench-base-frame-canvas"), base.profile, base, base.bytes);
-      drawSweepChart($("bench-base-curve-canvas"), { mode: "custom", profile: base.profile }, base.bytes, base.hz, maxSweep);
+      drawSweepChart($("bench-base-curve-canvas"), { mode: base.linkMode || "custom", profile: base.profile }, base.bytes, base.hz, maxSweep);
       $("bench-base-left-cap").textContent = `Baseline: ${base.linkLabel} | ${base.bytes} B @ ${base.hz} Hz`;
       $("bench-base-right-cap").textContent = `Baseline Sweep: ${fmtRate(base.required_wire_bps)} (${base.utilization_pct}% util)`;
     }
@@ -652,7 +653,7 @@ for (const id of ["play-payload-input", "play-profile-select", "text-input", "si
 }
 
 $("play-hz-slider").addEventListener("input", (e) => {
-  const hz = Math.pow(10, parseFloat(e.target.value));
+  const hz = Math.min(50, Math.max(0.0001, Math.pow(10, parseFloat(e.target.value))));
   $("play-hz-val").textContent = formatHzLabel(hz);
   render();
 });
@@ -725,12 +726,7 @@ function refreshSnapshots() {
 $("pin-snapshot-btn").addEventListener("click", () => {
   if (!state.lastCtx) return;
   state.snapshots.push({ ...state.lastCtx, profile: { ...state.lastCtx.profile } });
-  const shouldSelectFirst = state.snapshots.length === 1;
   refreshSnapshots();
-  if (shouldSelectFirst) {
-    $("compare-select").value = "0";
-    state.compareIdx = "0";
-  }
   render();
 });
 
