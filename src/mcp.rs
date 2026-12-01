@@ -122,7 +122,7 @@ pub async fn run_mcp_stdio(workspace: PathBuf, custom_profiles: Option<PathBuf>)
                                 "hz": {
                                     "type": "number",
                                     "default": 10.0,
-                                    "minimum": 0.000S1,
+                                    "minimum": 0.0001,
                                     "description": "Assumed transmit rate in Hertz used when evaluating physical-layer link rules (defaults to 10.0 Hz)."
                                 },
                                 "ast_only": {

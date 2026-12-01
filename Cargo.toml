@@ -1,9 +1,9 @@
 [package]
 name = "gardawg"
-version = "0.4.10"
+version = "0.4.11"
 edition = "2021"
 default-run = "gardawg"
-description = "Unified deterministic AI code guardrails, physical-layer link analyzer & chaos/impairment proxy"
+description = "Static & physical-layer checks for embedded firmware, CI pipelines, and constrained links."
 homepage = "https://oceansniagara.com"
 repository = "https://github.com/Oceans-Niagara/gardawg"
 license = "AGPL-3.0-only"
