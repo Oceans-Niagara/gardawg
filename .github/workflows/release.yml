@@ -126,7 +126,7 @@ jobs:
         run: |
           TAG=$(curl -fsSL https://api.github.com/repos/modelcontextprotocol/registry/releases/latest | jq -r .tag_name)
           VER="${TAG#v}"
-          curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/download/${TAG}/mcp-publisher_${VER}_linux_amd64.tar.gz" -o mcp-publisher.tar.gz
+          curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/download/${TAG}/mcp-publisher_linux_amd64.tar.gz" -o mcp-publisher.tar.gz
           tar -xzf mcp-publisher.tar.gz mcp-publisher
           chmod +x mcp-publisher
 

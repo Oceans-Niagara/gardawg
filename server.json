@@ -3,7 +3,7 @@
   "name": "io.github.Oceans-Niagara/gardawg",
   "title": "Gardawg",
   "description": "Deterministic AI-code guardrails, physical-layer link analyzer, and seeded chaos proxy.",
-  "version": "0.4.8",
+  "version": "0.4.10",
   "repository": {
     "url": "https://github.com/Oceans-Niagara/gardawg",
     "source": "github"
@@ -12,7 +12,7 @@
     {
       "registryType": "cargo",
       "identifier": "gardawg",
-      "version": "0.4.8",
+      "version": "0.4.10",
       "runtimeHint": "cargo",
       "packageArguments": [
         {
