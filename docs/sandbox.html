@@ -26,10 +26,10 @@
 
         <div>
           <div class="slider-header">
-            <label for="play-hz-slider">Send Rate</label>
-            <span id="play-hz-val" class="mono">10 Hz</span>
+            <label for="play-hz-slider">Send Rate / Interval</label>
+            <span id="play-hz-val" class="mono">0.0017 Hz (1 msg / 10.0 min)</span>
           </div>
-          <input type="range" id="play-hz-slider" min="0.1" max="50" step="0.1" value="10" />
+          <input type="range" id="play-hz-slider" min="-4" max="1.7" step="0.01" value="-2.78" />
         </div>
 
         <p class="play-explainer">
@@ -82,7 +82,7 @@
           <div class="two-col-fields">
             <div>
               <label class="field-label" for="hz-number">Send Rate (Hz)</label>
-              <input type="number" id="hz-number" min="0.01" max="10000" step="0.1" value="10" />
+              <input type="number" id="hz-number" min="0.0001" max="10000" step="any" value="10" />
             </div>
             <div>
               <label class="field-label" for="sweep-max-hz">Sweep Max (Hz)</label>

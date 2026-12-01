@@ -9,11 +9,27 @@ const profiles = JSON.parse(list_profiles_json());
 const profileMap = Object.fromEntries(profiles.map((p) => [p.id, p]));
 
 const PLAY_PRESETS = {
-  lora_json: { text: '{"dev_id":"node-04","temp_c":23.84,"humidity":48.2,"vbat_mv":3712,"seq":10492,"status":"nominal"}', profile: "lora-sf12", hz: 10 },
-  lora_bin:  { text: "N4:23.8,48,3712,10492", profile: "lora-sf12", hz: 0.2 },
+  lora_json: { text: '{"dev_id":"node-04","temp_c":23.84,"humidity":48.2,"vbat_mv":3712,"seq":10492,"status":"nominal"}', profile: "lora-sf12", hz: 0.00167 },
+  lora_bin:  { text: "N4:23.8,48,3712,10492", profile: "lora-sf12", hz: 0.00167 },
   ble_frag:  { text: JSON.stringify({ device: "wearable-01", samples: Array.from({ length: 14 }, (_, i) => ({ i, v: +(Math.sin(i) * 10).toFixed(2) })) }), profile: "ble-1m", hz: 20 },
   leo_burst: { text: '{"frame":"telemetry_batch","seq":8821,"ok":true,"metrics":[12.4,19.8,44.1,98.2,101.0,15.3]}', profile: "leo-sat", hz: 40 },
 };
+
+
+function formatHzLabel(hz) {
+  if (hz >= 1) return `${Number(hz.toFixed(2))} Hz`;
+  const sec = 1 / hz;
+  if (sec < 90) return `${hz.toFixed(4)} Hz (1 msg / ${Math.round(sec)}s)`;
+  if (sec < 5400) return `${hz.toFixed(4)} Hz (1 msg / ${(sec / 60).toFixed(1)} min)`;
+  return `${hz.toFixed(5)} Hz (1 msg / ${(sec / 3600).toFixed(1)} hr)`;
+}
+
+function setPlayHz(hz) {
+  const clamped = Math.max(0.0001, Math.min(50, hz));
+  $("play-hz-slider").value = Math.log10(clamped).toFixed(2);
+  $("play-hz-val").textContent = formatHzLabel(clamped);
+}
+
 
 const FULL_PRESETS = {
   imu_json: '{"t":1710420,"ax":0.012,"ay":-0.034,"az":9.806,"gx":0.001,"gy":0.002,"gz":-0.001,"q":[0.99,0.01,0.0,0.02]}',
@@ -125,14 +141,16 @@ function getInputs() {
   if (state.view === "play") {
     const text = $("play-payload-input").value;
     const rawBytes = Math.max(1, utf8Bytes(text));
-    const hz = Math.max(0.1, parseFloat($("play-hz-slider").value || "10"));
+    const logVal = parseFloat($("play-hz-slider").value || "-2.78");
+    const hz = Math.max(0.0001, Math.pow(10, logVal));
     return { link, bytes: rawBytes, rawBytes, packedBytes: estimatePackedBinary(text), hz, encoding: "Raw UTF-8" };
   }
-  const hz = Math.max(0.01, parseFloat($("hz-number").value || "1"));
+  const hz = Math.max(0.0001, parseFloat($("hz-number").value || "10"));
   if (state.source === "bytes") {
     const b = Math.max(1, parseInt($("bytes-number").value || "1", 10));
     return { link, bytes: b, rawBytes: b, packedBytes: b, hz, encoding: "Manual Bytes" };
   }
+
   const text = $("text-input").value;
   const rawBytes = Math.max(1, utf8Bytes(text));
   const packedBytes = estimatePackedBinary(text);
@@ -495,8 +513,16 @@ function render() {
     setDelta("d-maxhz", r.max_sustainable_hz, base?.max_sustainable_hz, false, " Hz");
     $("simple-swatch").style.background = verdictColor(kind);
     $("simple-status-txt").textContent = kind;
-    $("m-airtime-note").textContent = `Airtime: ${r.airtime_ms_per_message} ms/msg`;
+    let airtimeNote = `Airtime: ${r.airtime_ms_per_message} ms/msg`;
+    if (link.label === "lora-sf12" && r.airtime_ms_per_message > 0) {
+      const maxTtnMsgsPerDay = Math.floor(30000 / r.airtime_ms_per_message);
+      const msgsPerDay = Math.round(hz * 86400);
+      const fupStatus = msgsPerDay <= maxTtnMsgsPerDay ? "within" : "exceeds";
+      airtimeNote += ` • TTN 30s/day FUP: ~${maxTtnMsgsPerDay} msgs/day (${msgsPerDay}/day ${fupStatus})`;
+    }
+    $("m-airtime-note").textContent = airtimeNote;
   } else {
+
     $("b-wire").textContent = fmtRate(r.required_wire_bps);
     $("b-goodput").textContent = fmtRate(r.effective_goodput_bps);
     $("b-shannon").textContent = fmtRate(r.shannon_ceiling_bps);
@@ -577,11 +603,11 @@ document.querySelectorAll("[data-play-preset]").forEach((btn) =>
     const p = PLAY_PRESETS[btn.dataset.playPreset];
     $("play-payload-input").value = p.text;
     $("play-profile-select").value = p.profile;
-    $("play-hz-slider").value = p.hz;
-    $("play-hz-val").textContent = `${p.hz} Hz`;
+    setPlayHz(p.hz);
     render();
   }),
 );
+
 
 document.querySelectorAll("[data-preset]").forEach((btn) =>
   btn.addEventListener("click", () => {
@@ -626,7 +652,8 @@ for (const id of ["play-payload-input", "play-profile-select", "text-input", "si
 }
 
 $("play-hz-slider").addEventListener("input", (e) => {
-  $("play-hz-val").textContent = `${e.target.value} Hz`;
+  const hz = Math.pow(10, parseFloat(e.target.value));
+  $("play-hz-val").textContent = formatHzLabel(hz);
   render();
 });
 
