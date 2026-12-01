@@ -154,7 +154,7 @@ function getInputs() {
   const text = $("text-input").value;
   const rawBytes = Math.max(1, utf8Bytes(text));
   const packedBytes = estimatePackedBinary(text);
-  $("payload-size-info").textContent = `Raw: ${rawBytes} B | Packed binary est: ~${packedBytes} B`;
+  $("payload-size-info").tSextContent = `Raw: ${rawBytes} B | Packed binary est: ~${packedBytes} B`;
   const simBin = $("simulate-binary").checked;
   return {
     link,
