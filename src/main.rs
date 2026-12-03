@@ -1,28 +1,11 @@
-mod analyzer;
-mod budgets;
-mod chaos;
-mod config;
-mod fix;
-mod gate;
-#[cfg(feature = "gui")]
-mod gui;
-mod license;
-mod mcp;
-mod physics;
-mod proxy;
-mod resilience;
-mod sarif;
-mod sync;
-mod verify;
-
-use crate::analyzer::{scan_workspace, ScanOptions};
-use crate::budgets::{apply_baseline_ratchet, evaluate_payload_checks, load_standalone_budgets};
-use crate::config::GardawgConfig;
-use crate::license::{check_license_with_override, require_pro_with_key};
-use crate::physics::{all_profiles, evaluate_payload, resolve_profile};
-use crate::proxy::ProxyTransport;
-use crate::sarif::{to_sarif_with_org, CheckReport, Severity};
-use crate::verify::{run_verify, VerifyOptions};
+use gardawg_core::analyzer::{scan_workspace_with_hooks, ScanOptions};
+use gardawg_core::budgets::{evaluate_payload_checks, load_standalone_budgets};
+use gardawg_core::config::{self, GardawgConfig};
+use gardawg_core::physics::{all_profiles_with_hooks, evaluate_payload, resolve_profile_with_hooks};
+use gardawg_core::proxy::{self, ProxyTransport};
+use gardawg_core::sarif::{to_sarif_with_org, CheckReport, Severity};
+use gardawg_core::verify::{run_verify, VerifyOptions};
+use gardawg_core::{analyzer, chaos, fix, gate, mcp, physics, scaffold, EditionHooks, OpenEditionHooks};
 use clap::{Parser, Subcommand, ValueEnum};
 use std::collections::HashSet;
 use std::net::SocketAddr;
@@ -48,9 +31,6 @@ struct Cli {
     #[arg(long, global = true)]
     profiles: Option<PathBuf>,
 
-    /// Offline Ed25519 license key or path (env: GARDAWG_LICENSE_KEY or LINKGUARD_LICENSE)
-    #[arg(long, global = true, env = "GARDAWG_LICENSE_KEY")]
-    license_key: Option<String>,
 
     #[command(subcommand)]
     command: Option<Commands>,
@@ -273,26 +253,15 @@ async fn main() -> ExitCode {
 async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     let workspace = cli.workspace.canonicalize().unwrap_or(cli.workspace);
     let cfg = GardawgConfig::load(&workspace, cli.config.as_deref())?;
+    let hooks = OpenEditionHooks;
     let custom_profiles = cli.profiles.as_deref();
+    if custom_profiles.is_some() {
+        anyhow::bail!("Custom profiles.toml (--profiles) requires gardawg-pro: https://oceansniagara.com");
+    }
 
     let command = match cli.command {
         Some(cmd) => cmd,
-        None => {
-            #[cfg(feature = "gui")]
-            {
-                Commands::Gui {
-                    profile: config::DEFAULT_LINK_PROFILE.to_string(),
-                    listen: "127.0.0.1:9000".to_string(),
-                    target: None,
-                    seed: 42,
-                    udp: false,
-                }
-            }
-            #[cfg(not(feature = "gui"))]
-            {
-                anyhow::bail!("No subcommand provided. Run `gardawg --help` for usage.");
-            }
-        }
+        None => anyhow::bail!("No subcommand provided. Run `gardawg --help` for usage."),
     };
 
     match command {
@@ -316,7 +285,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                             config::BUILTIN_LINK_PROFILE_IDS.join(", ")
                         );
                     }
-                    resolve_profile(lp, custom.as_deref())
+                    resolve_profile_with_hooks(lp, custom.as_deref(), &hooks)
                         .map_err(|e| anyhow::anyhow!("--link-profile: {e}"))?;
                 }
             }
@@ -325,15 +294,9 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 config::render_toml_for_init(name, &detected, profile, link, link_profile.as_deref()),
             )?;
             let init_cfg = GardawgConfig::load(&workspace, Some(&cfg_path))?;
-            sync::sync_all(&workspace, &init_cfg, force)?;
+            scaffold::sync_all(&workspace, &init_cfg, force)?;
 
             if link {
-                if require_pro_with_key("Custom profiles.toml", cli.license_key.as_deref()).is_ok() {
-                    let prof_path = workspace.join("profiles.toml");
-                    if !prof_path.exists() || force {
-                        std::fs::write(&prof_path, config::render_starter_profiles_toml())?;
-                    }
-                }
                 let bud_path = workspace.join("budgets.toml");
                 if !bud_path.exists() || force {
                     std::fs::write(&bud_path, config::render_starter_budgets_toml())?;
@@ -371,23 +334,10 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         }
 
         Commands::Sync { force, check } => {
-            if !cfg.agents.custom_rules.is_empty() {
-                crate::license::require_team_with_key("[agents].custom_rules", cli.license_key.as_deref(), &workspace)
-                    .map_err(|e| anyhow::anyhow!(e))?;
-            }
             if check {
-                crate::license::require_team_with_key("gardawg sync --check", cli.license_key.as_deref(), &workspace)
-                    .map_err(|e| anyhow::anyhow!(e))?;
-                let drifted = sync::check_sync(&workspace, &cfg)?;
-                if drifted.is_empty() {
-                    println!("gardawg sync --check: all agent config files are in sync.");
-                    return Ok(ExitCode::SUCCESS);
-                }
-                eprintln!("gardawg sync --check: drift detected in: {}", drifted.join(", "));
-                eprintln!("Run `gardawg sync` to update them from gardawg.toml.");
-                return Ok(ExitCode::from(1));
+                anyhow::bail!("`gardawg sync --check` (CI drift gate) requires gardawg-pro: https://oceansniagara.com");
             }
-            sync::sync_all(&workspace, &cfg, force)?;
+            scaffold::sync_all(&workspace, &cfg, force)?;
             eprintln!("Synced .mcp.json, opencode.json, and AGENTS.md.");
             Ok(ExitCode::SUCCESS)
         }
@@ -403,61 +353,8 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             output,
             profile_matrix,
         } => {
-            if !cfg.agents.custom_rules.is_empty() {
-                crate::license::require_team_with_key("[agents].custom_rules", cli.license_key.as_deref(), &workspace)
-                    .map_err(|e| anyhow::anyhow!(e))?;
-            }
             if !profile_matrix.is_empty() {
-                crate::license::require_enterprise_with_key("check --profile-matrix", cli.license_key.as_deref())
-                    .map_err(|e| anyhow::anyhow!(e))?;
-                let matrix_hz = hz.unwrap_or(cfg.link.assumed_hz);
-                let mut rows = Vec::new();
-                let mut all_passed = true;
-                for pid in &profile_matrix {
-                    let pid = pid.trim();
-                    if pid.is_empty() {
-                        continue;
-                    }
-                    let prof = resolve_profile(pid, custom_profiles).map_err(|e| anyhow::anyhow!(e))?;
-                    let scan = scan_workspace(
-                        &workspace,
-                        &ScanOptions {
-                            exclude: &cfg.ast.exclude,
-                            link_profile: Some(&prof),
-                            assumed_hz: matrix_hz,
-                            pedantic,
-                        },
-                    )?;
-                    let findings: Vec<_> = scan
-                        .findings
-                        .into_iter()
-                        .filter(|f| cfg.is_rule_enabled(&f.rule_id))
-                        .collect();
-                    let errors = findings.iter().filter(|f| matches!(f.severity, Severity::Error)).count();
-                    let warnings = findings.iter().filter(|f| matches!(f.severity, Severity::Warning)).count();
-                    let failed = match cfg.project.fail_on.as_str() {
-                        "warning" => errors + warnings > 0,
-                        _ => errors > 0,
-                    };
-                    all_passed &= !failed;
-                    rows.push(serde_json::json!({
-                        "profile": prof.id,
-                        "passed": !failed,
-                        "findings": findings.len(),
-                        "errors": errors,
-                        "warnings": warnings,
-                        "rule_ids": findings.iter().map(|f| f.rule_id.clone()).collect::<std::collections::BTreeSet<_>>(),
-                    }));
-                }
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&serde_json::json!({
-                        "passed": all_passed,
-                        "assumed_hz": matrix_hz,
-                        "matrix": rows,
-                    }))?
-                );
-                return Ok(if all_passed { ExitCode::SUCCESS } else { ExitCode::from(1) });
+                anyhow::bail!("`gardawg check --profile-matrix` requires gardawg-pro: https://oceansniagara.com");
             }
             let budgets_cfg = if let Some(ref bpath) = budgets {
                 Some(load_standalone_budgets(bpath)?)
@@ -477,7 +374,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             });
             let resolved_profile = effective_profile_id
                 .as_deref()
-                .map(|pid| resolve_profile(pid, custom_profiles))
+                .map(|pid| resolve_profile_with_hooks(pid, custom_profiles, &hooks))
                 .transpose()
                 .map_err(|e| anyhow::anyhow!(e))?;
 
@@ -487,7 +384,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             let mut rules_evaluated = analyzer::TOTAL_RULES_COUNT;
 
             if cfg.ast.enabled {
-                let scan = scan_workspace(
+                let scan = scan_workspace_with_hooks(
                     &workspace,
                     &ScanOptions {
                         exclude: &cfg.ast.exclude,
@@ -495,6 +392,8 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                         assumed_hz: effective_hz,
                         pedantic,
                     },
+                    Some(&cfg),
+                    &hooks,
                 )?;
                 files_scanned = scan.files_scanned;
                 rules_evaluated = scan.rules_evaluated;
@@ -518,8 +417,10 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 ))
             });
 
-            let (findings, suppressed_by_baseline) =
-                apply_baseline_ratchet(findings, baseline.as_deref(), cli.license_key.as_deref())?;
+            if baseline.is_some() {
+                anyhow::bail!("`--baseline` ratcheting requires gardawg-pro: https://oceansniagara.com");
+            }
+            let suppressed_by_baseline = 0usize;
 
             let payload_results = if let Some(ref prof) = resolved_profile {
                 evaluate_payload_checks(prof, &active_link.payload_checks)
@@ -561,10 +462,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                         .iter()
                         .filter(|p| !p.passed)
                         .collect();
-                    let ent_org = {
-                        let st = check_license_with_override(cli.license_key.as_deref());
-                        st.claims.filter(|c| c.tier == crate::license::LicenseTier::Enterprise).map(|c| c.holder)
-                    };
+                    let ent_org = hooks.sarif_org_stamp();
                     let sarif = to_sarif_with_org(&report.findings, &failed_payloads, budgets.as_deref(), ent_org.as_deref());
                     println!("{}", serde_json::to_string_pretty(&sarif)?);
                 }
@@ -609,7 +507,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         }
 
         Commands::Profiles => {
-            let profiles = all_profiles(custom_profiles).map_err(|e| anyhow::anyhow!(e))?;
+            let profiles = all_profiles_with_hooks(custom_profiles, &hooks).map_err(|e| anyhow::anyhow!(e))?;
             for p in profiles {
                 println!(
                     "{:<20} | goodput={:>9.0} bps | MTU={:>4} B | header={:>2} B | base_lat={:>5.1} ms | SNR={:>5.1} dB",
@@ -621,14 +519,14 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         }
 
         Commands::Budget { profile, bytes, hz } => {
-            let prof = resolve_profile(&profile, custom_profiles).map_err(|e| anyhow::anyhow!(e))?;
+            let prof = resolve_profile_with_hooks(&profile, custom_profiles, &hooks).map_err(|e| anyhow::anyhow!(e))?;
             let rep = evaluate_payload(&prof, bytes, hz);
             println!("{}", serde_json::to_string_pretty(&rep)?);
             Ok(ExitCode::SUCCESS)
         }
 
         Commands::Proxy { listen, target, profile, seed, udp } => {
-            let prof = resolve_profile(&profile, custom_profiles).map_err(|e| anyhow::anyhow!(e))?;
+            let prof = resolve_profile_with_hooks(&profile, custom_profiles, &hooks).map_err(|e| anyhow::anyhow!(e))?;
             let transport = if udp { ProxyTransport::Udp } else { ProxyTransport::Tcp };
             proxy::run_proxy(&listen, &target, prof, seed, transport)
                 .await
@@ -687,38 +585,12 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             })
         }
 
-        Commands::Resilience { seed, openapi } => {
-            require_pro_with_key("Resilience Chaos Suite", cli.license_key.as_deref())
-                .map_err(|e| anyhow::anyhow!(e))?;
-            let opts = resilience::ResilienceOptions {
-                upstream: cfg.resilience.upstream,
-                seed: seed.unwrap_or(cfg.resilience.seed),
-                drop_rate: cfg.resilience.drop_rate,
-                rate_429: cfg.resilience.rate_429,
-                max_jitter_ms: cfg.resilience.max_jitter_ms,
-                openapi_spec: openapi.or(cfg.resilience.openapi_spec),
-                keploy_cmd: cfg.resilience.keploy_cmd,
-            };
-            resilience::run_resilience_suite(&workspace, opts).await?;
-            Ok(ExitCode::SUCCESS)
+        Commands::Resilience { .. } => {
+            anyhow::bail!("`gardawg resilience` is available in gardawg-pro: https://oceansniagara.com");
         }
 
-        Commands::Gui { profile, listen, target, seed, udp } => {
-            #[cfg(feature = "gui")]
-            {
-                let prof = resolve_profile(&profile, custom_profiles).map_err(|e| anyhow::anyhow!(e))?;
-                let available = all_profiles(custom_profiles).map_err(|e| anyhow::anyhow!(e))?;
-                gui::run_dashboard_with_profiles(prof, available, listen, target, seed, udp, cli.license_key.as_deref())
-                    .map_err(|e| anyhow::anyhow!(e))?;
-                Ok(ExitCode::SUCCESS)
-            }
-            #[cfg(not(feature = "gui"))]
-            {
-                let _ = (profile, listen, target, seed, udp);
-                anyhow::bail!(
-                    "GUI support is not compiled in this headless build. Run with: cargo run --features gui -- gui"
-                );
-            }
+        Commands::Gui { .. } => {
+            anyhow::bail!("`gardawg gui` (`gardawg-gui`) is available in gardawg-pro: https://oceansniagara.com");
         }
 
         Commands::Fix {
@@ -734,7 +606,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             });
             let resolved_profile = pid
                 .as_deref()
-                .map(|id| resolve_profile(id, custom_profiles))
+                .map(|id| resolve_profile_with_hooks(id, custom_profiles, &hooks))
                 .transpose()
                 .map_err(|e| anyhow::anyhow!(e))?;
             let clean = fix::run_fix(
@@ -760,8 +632,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         }
 
         Commands::License => {
-            let status = check_license_with_override(cli.license_key.as_deref());
-            println!("{}", serde_json::to_string_pretty(&status)?);
+            println!("gardawg (Apache-2.0 open-source edition) - no license key required. Commercial B2B tiers: https://oceansniagara.com");
             Ok(ExitCode::SUCCESS)
         }
     }
@@ -780,10 +651,7 @@ fn default_install_dir() -> anyhow::Result<PathBuf> {
 
 fn install_self(dir_override: Option<PathBuf>, no_path: bool) -> anyhow::Result<()> {
     let exe = std::env::current_exe()?;
-    let exe_dir = exe
-        .parent()
-        .ok_or_else(|| anyhow::anyhow!("cannot determine executable directory"))?
-        .to_path_buf();
+
     let dest_dir = match dir_override {
         Some(d) => d,
         None => default_install_dir()?,
@@ -806,19 +674,6 @@ fn install_self(dir_override: Option<PathBuf>, no_path: bool) -> anyhow::Result<
         eprintln!("Installed {}", dest_exe.display());
     }
 
-    let lic_src = exe_dir.join("gardawg.lic");
-    if lic_src.is_file() {
-        let lic_dest = dest_dir.join("gardawg.lic");
-        if !same(&lic_src, &lic_dest) {
-            std::fs::copy(&lic_src, &lic_dest)?;
-            eprintln!("Installed {}", lic_dest.display());
-        }
-    } else {
-        eprintln!(
-            "No gardawg.lic next to the binary; to activate a license later, place it at {}",
-            dest_dir.join("gardawg.lic").display()
-        );
-    }
 
     if no_path {
         eprintln!("Skipped PATH update (--no-path).");

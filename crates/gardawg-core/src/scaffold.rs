@@ -40,35 +40,6 @@ pub fn sync_all(workspace: &Path, cfg: &GardawgConfig, force: bool) -> anyhow::R
     Ok(())
 }
 
-pub fn check_sync(workspace: &Path, cfg: &GardawgConfig) -> anyhow::Result<Vec<String>> {
-    let mut drifted = Vec::new();
-    if cfg.sync.mcp_json {
-        let p = workspace.join(".mcp.json");
-        let expected = render_mcp_json(&p, false)?;
-        let actual = fs::read_to_string(&p).unwrap_or_default();
-        if actual.replace("\r\n", "\n") != expected.replace("\r\n", "\n") {
-            drifted.push(".mcp.json".to_string());
-        }
-    }
-    if cfg.sync.opencode_json {
-        let p = workspace.join("opencode.json");
-        let expected = render_opencode_json(&p, false)?;
-        let actual = fs::read_to_string(&p).unwrap_or_default();
-        if actual.replace("\r\n", "\n") != expected.replace("\r\n", "\n") {
-            drifted.push("opencode.json".to_string());
-        }
-    }
-    if cfg.sync.agents_md {
-        let p = workspace.join("AGENTS.md");
-        let expected = render_agents_md(&p, cfg)?;
-        let actual = fs::read_to_string(&p).unwrap_or_default();
-        if actual.replace("\r\n", "\n") != expected.replace("\r\n", "\n") {
-            drifted.push("AGENTS.md".to_string());
-        }
-    }
-    Ok(drifted)
-}
-
 pub fn strip_jsonc_comments(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let chars: Vec<char> = input.chars().collect();
@@ -344,8 +315,6 @@ mod tests {
         let cfg = GardawgConfig::default();
         sync_all(&dir, &cfg, false).unwrap();
         sync_all(&dir, &cfg, false).unwrap();
-
-        assert!(check_sync(&dir, &cfg).unwrap().is_empty());
 
         let mcp: Value = serde_json::from_str(&fs::read_to_string(dir.join(".mcp.json")).unwrap()).unwrap();
         assert!(mcp["mcpServers"]["gardawg"].is_object());

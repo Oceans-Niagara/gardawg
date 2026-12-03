@@ -204,6 +204,15 @@ fn push_finding(
 }
 
 pub fn scan_workspace(root: &Path, opts: &ScanOptions<'_>) -> anyhow::Result<UnifiedScanResult> {
+    scan_workspace_with_hooks(root, opts, None, &crate::OpenEditionHooks)
+}
+
+pub fn scan_workspace_with_hooks(
+    root: &Path,
+    opts: &ScanOptions<'_>,
+    cfg: Option<&crate::config::GardawgConfig>,
+    hooks: &dyn crate::EditionHooks,
+) -> anyhow::Result<UnifiedScanResult> {
     let excludes = build_exclude_set(opts.exclude)?;
     let mut files: Vec<(PathBuf, String, Lang)> = Vec::new();
 
@@ -265,6 +274,9 @@ pub fn scan_workspace(root: &Path, opts: &ScanOptions<'_>) -> anyhow::Result<Uni
             opts.pedantic,
         )?;
         findings.extend(file_findings);
+        if let Some(c) = cfg {
+            findings.extend(hooks.extra_ast_findings(Path::new(rel), &src, c));
+        }
     }
 
     Ok(UnifiedScanResult {

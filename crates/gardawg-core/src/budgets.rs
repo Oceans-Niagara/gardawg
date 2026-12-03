@@ -1,5 +1,4 @@
 use crate::config::LinkConfig;
-use crate::license::require_pro_with_key;
 use crate::physics::{evaluate_payload, LinkProfile, PayloadCheckRule};
 use crate::sarif::{normalize_sarif_uri, Finding, PayloadCheckResult};
 use serde::Deserialize;
@@ -74,13 +73,10 @@ pub fn evaluate_payload_checks(
 pub fn apply_baseline_ratchet(
     current: Vec<Finding>,
     baseline_path: Option<&Path>,
-    cli_key: Option<&str>,
 ) -> anyhow::Result<(Vec<Finding>, usize)> {
     let Some(bpath) = baseline_path else {
         return Ok((current, 0));
     };
-    require_pro_with_key("CI Regression Baseline (--baseline)", cli_key)
-        .map_err(|e| anyhow::anyhow!(e))?;
     let bytes = fs::read(bpath)?;
     let raw = if bytes.starts_with(&[0xFF, 0xFE]) {
         let u16s: Vec<u16> = bytes[2..]

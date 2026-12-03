@@ -1,5 +1,5 @@
 #[cfg(not(target_arch = "wasm32"))]
-use crate::license::require_pro;
+use crate::EditionHooks;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 #[cfg(not(target_arch = "wasm32"))]
@@ -174,24 +174,20 @@ pub fn load_custom_profiles(path: &Path) -> Result<Vec<LinkProfile>, String> {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn all_profiles(custom_path: Option<&Path>) -> Result<Vec<LinkProfile>, String> {
-    let mut profiles = builtin_profiles();
-    let resolved_path = match custom_path {
-        Some(p) => Some(p),
-        None if Path::new("profiles.toml").is_file() => Some(Path::new("profiles.toml")),
-        None => None,
-    };
+    all_profiles_with_hooks(custom_path, &crate::OpenEditionHooks)
+}
 
-    if let Some(path) = resolved_path {
-        let custom = load_custom_profiles(path)?;
-        if !custom.is_empty() {
-            require_pro("Custom profiles.toml")?;
-        }
-        for cp in custom {
-            if let Some(existing) = profiles.iter_mut().find(|p| p.id == cp.id) {
-                *existing = cp;
-            } else {
-                profiles.push(cp);
-            }
+#[cfg(not(target_arch = "wasm32"))]
+pub fn all_profiles_with_hooks(
+    custom_path: Option<&Path>,
+    hooks: &dyn EditionHooks,
+) -> Result<Vec<LinkProfile>, String> {
+    let mut profiles = builtin_profiles();
+    for cp in hooks.extra_link_profiles(custom_path)? {
+        if let Some(existing) = profiles.iter_mut().find(|p| p.id == cp.id) {
+            *existing = cp;
+        } else {
+            profiles.push(cp);
         }
     }
     Ok(profiles)
@@ -199,7 +195,16 @@ pub fn all_profiles(custom_path: Option<&Path>) -> Result<Vec<LinkProfile>, Stri
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn resolve_profile(id: &str, custom_path: Option<&Path>) -> Result<LinkProfile, String> {
-    all_profiles(custom_path)?
+    resolve_profile_with_hooks(id, custom_path, &crate::OpenEditionHooks)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn resolve_profile_with_hooks(
+    id: &str,
+    custom_path: Option<&Path>,
+    hooks: &dyn EditionHooks,
+) -> Result<LinkProfile, String> {
+    all_profiles_with_hooks(custom_path, hooks)?
         .into_iter()
         .find(|p| p.id == id)
         .ok_or_else(|| format!("Unknown profile '{id}'. Run `gardawg profiles` to list options."))

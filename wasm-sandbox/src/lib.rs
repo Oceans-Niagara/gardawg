@@ -1,4 +1,4 @@
-#[path = "../../src/physics.rs"]
+#[path = "../../crates/gardawg-core/src/physics.rs"]
 mod physics;
 
 use physics::{builtin_profiles, evaluate_payload, get_profile, LinkProfile};
