@@ -69,7 +69,7 @@
         <strong>Catch fragile code, regressions, and transport bottlenecks before they ship.</strong> Gardawg runs fast, repeatable checks locally, in CI, or inside your AI coding tools via MCP &mdash; zero LLM dependency, zero code leaving your machine.
       </p>
       <p>
-        One offline-first Rust binary: local <code>tree-sitter</code> AST rules (Python, Rust, TypeScript, JavaScript, C and C++, including Arduino <code>.ino</code>), configurable quality gates (<code>gardawg.toml</code>), SARIF reporting, a physical-layer link analyzer (LoRa, BLE, congested Wi-Fi, LEO satellite, UART), and a seeded packet-drop and latency proxy for testing retries.
+        One offline-first Rust binary built for embedded C/C++ and firmware teams: local <code>tree-sitter</code> AST rules (C, C++, Rust, Python, TypeScript, JavaScript), configurable quality gates (<code>gardawg.toml</code>), SARIF reporting, deterministic guardrails for AI coding agents over MCP, a physical-layer link analyzer (LoRa, BLE, congested Wi-Fi, LEO satellite, UART), and a seeded packet-drop and latency proxy for testing retries. CI is free on public repositories; private CI uses an air-gapped, offline-verified Ed25519 license key.
       </p>
 
       <div class="actions">
@@ -86,7 +86,7 @@
         <div class="tier">
           <div>
             <h3>Code guardrails</h3>
-            <p>Fast tree-sitter AST rules for Python, Rust, TypeScript, JavaScript, C and C++ (including Arduino <code>.ino</code>): swallowed errors, missing timeouts, stubs, hardcoded secrets, and more. Gate it in CI with SARIF, or call it from your AI tools over MCP.</p>
+            <p>Fast tree-sitter AST rules for C, C++, Rust, Python, TypeScript, and JavaScript: swallowed errors, missing timeouts, stubs, hardcoded secrets, and more. Gate it in CI with SARIF, or give your AI coding agents deterministic guardrails over MCP.</p>
           </div>
         </div>
         <div class="tier">
@@ -107,7 +107,7 @@
     <section id="quickstart">
       <h2>Install &amp; Run Locally</h2>
       <p class="muted" style="margin-bottom:10px;">
-        Download a prebuilt binary from <a href="https://github.com/oceans-niagara/gardawg/releases/latest">GitHub Releases</a> (no Rust toolchain required). Headless builds are best for CI and servers; <code>-gui</code> builds add the desktop GUI.
+        Download a prebuilt binary from <a href="https://github.com/oceans-niagara/gardawg/releases/latest">GitHub Releases</a> (no Rust toolchain required). The open binaries are free, including CI on public repositories. Commercial <code>gardawg-pro-*</code> binaries (private CI, desktop GUI) are on the same releases page.
       </p>
       <pre># Prebuilt binaries (Windows / macOS arm64 &amp; x64 / Linux):
 # https://github.com/oceans-niagara/gardawg/releases/latest
@@ -134,6 +134,7 @@ gardawg mcp</pre>
             <div class="price">$0 <span>Free Forever</span></div>
             <ul>
               <li>Core CLI &amp; stdio MCP server</li>
+              <li>Unlimited CI on public / open-source repos</li>
               <li>Local AST rules &amp; quality gates</li>
               <li><code>gardawg.toml</code>, SARIF &amp; seeded proxy</li>
               <li>Built-in RF &amp; serial profiles</li>
@@ -152,8 +153,8 @@ gardawg mcp</pre>
               <li>Offline Ed25519 license key (instant email delivery)</li>
               <li><code>gardawg resilience</code>: automated Schemathesis &amp; Keploy fault-injection suite</li>
               <li>Custom <code>profiles.toml</code> &amp; CI baseline ratchet (<code>--baseline</code>)</li>
-              <li><code>gardawg-gui</code> desktop dashboard + CSV/JSON export</li>
-              <li>Local workstation usage (up to 2 machines)</li>
+              <li><code>gardawg-pro-gui</code> desktop dashboard + CSV/JSON export</li>
+              <li>Local workstation usage (up to 2 machines; CI starts at Team)</li>
             </ul>
           </div>
           <a class="btn btn-solid" href="https://buy.stripe.com/5kQ4gA0aeb0C73L03t8N201" style="text-align:center;">Buy Pro</a>
@@ -164,7 +165,7 @@ gardawg mcp</pre>
             <h3>Team</h3>
             <div class="price">$59.99 <span>one-time &bull; perpetual</span></div>
             <ul>
-              <li>Everything in Pro + CI/CD runner support (up to 6 seats)</li>
+              <li>Everything in Pro + private CI/CD runner support (up to 6 seats)</li>
               <li><code>gardawg sync --check</code> config drift gate</li>
               <li><code>[agents].custom_rules</code> policy enforcement</li>
               <li>Priority email support</li>
@@ -206,14 +207,14 @@ gardawg mcp</pre>
           metaEl.textContent = `Issued to ${data.holder || "customer"} \u2022 Perpetual offline license`;
           document.getElementById("claim-token").textContent = data.license;
           document.getElementById("claim-activate").textContent =
-            `# 1. Download a prebuilt binary (no Rust required):\n#    ${RELEASES_URL}\n\n` +
+            `# 1. Download the gardawg-pro binary for your OS (no Rust required):\n#    ${RELEASES_URL}\n#    (look for gardawg-pro-* or gardawg-pro-gui-*)\n\n` +
             `# 2. Activate \u2014 Option A: save gardawg.lic in your project OR next to gardawg.exe\n` +
             `#    Option B (Windows PowerShell):\n` +
             `$env:GARDAWG_LICENSE_KEY="${data.license}"\n` +
-            `.\\gardawg-windows-x86_64.exe license\n\n` +
+            `.\\gardawg-pro-windows-x86_64.exe license\n\n` +
             `#    Option B (macOS / Linux):\n` +
             `export GARDAWG_LICENSE_KEY="${data.license}"\n` +
-            `./gardawg-macos-arm64 license`;
+            `./gardawg-pro-macos-arm64 license`;
 
           document.getElementById("copy-btn").addEventListener("click", async () => {
             await navigator.clipboard.writeText(data.license);
