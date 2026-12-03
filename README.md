@@ -1,4 +1,4 @@
-﻿# Gardawg <img src="docs/assets/dawg.png" alt="Gardawg" height="44" align="absmiddle" />
+# Gardawg <img src="docs/assets/dawg.png" alt="Gardawg" height="44" align="absmiddle" />
 
 **Link-aware static analysis, physical-layer airtime budgets, and seeded chaos proxies in one offline-first binary.**
 
@@ -136,7 +136,7 @@ See [BENCHMARKS.md](BENCHMARKS.md) for latency measurements (`45 ms` median `che
 
 ## Licensing
 
-Gardawg is dual-licensed: the open-source codebase is licensed under the **GNU Affero General Public License v3.0 ([AGPL-3.0-only](LICENSE))**, while commercial licenses (**Pro**, **Team**, and **Enterprise**) without AGPL-3.0 copyleft obligations are available from Oceans Niagara, LLC at [oceansniagara.com](https://oceansniagara.com).
+Gardawg is open-core. The CLI and core engine in this repository are licensed under the **Apache-2.0 license ([Apache-2.0](LICENSE))** and are free to use, including in CI on public/open-source repositories. Commercial editions (**Pro**, **Team**, and **Enterprise**) add private-CI authorization, the desktop GUI, the resilience suite, `sync --check`, custom profiles, baseline ratcheting, and org-stamped SARIF audit headers, and are available from Oceans Niagara, LLC at [oceansniagara.com](https://oceansniagara.com).
 
 Offline Ed25519-signed keys (`LG1...`), verified locally with zero network calls. Perpetual, one-time purchase.
 
