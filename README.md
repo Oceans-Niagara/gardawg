@@ -2,7 +2,7 @@
 
 **Link-aware static analysis, physical-layer airtime budgets, and seeded chaos proxies in one offline-first binary.**
 
-Gardawg is a 100% offline-first Rust CLI and MCP server by [Oceans Niagara, LLC](https://oceansniagara.com). It enforces deterministic AST rules and quality gates on your code, checks payloads against real physical-layer limits (LoRa, BLE, Wi-Fi, LEO satellite, UART), and runs seeded chaos/impairment proxies  -  with zero LLM dependencies inside Gardawg and zero code leaving your machine. AST rules cover Python, Rust, TypeScript, JavaScript, C and C++ (including Arduino `.ino`).
+Gardawg is an offline-first Rust CLI and MCP server by [Oceans Niagara, LLC](https://oceansniagara.com), built for embedded C/C++ and firmware teams. It enforces deterministic AST rules and quality gates on your code, checks payloads against real physical-layer limits (LoRa, BLE, Wi-Fi, LEO satellite, UART), and runs seeded chaos/impairment proxies, with zero LLM dependencies inside Gardawg and zero code leaving your machine. It also gives AI coding agents deterministic guardrails over MCP. AST rules cover C, C++, Rust, Python, TypeScript, and JavaScript. CI is free on public/open-source repositories; private CI uses an offline-verified Ed25519 license key.
 
 - **Website, WASM sandbox & licensing:** https://oceans-niagara.github.io/gardawg/
 - **Interactive sandbox:** https://oceans-niagara.github.io/gardawg/sandbox.html
@@ -21,14 +21,14 @@ Gardawg is a 100% offline-first Rust CLI and MCP server by [Oceans Niagara, LLC]
 
 ## Install & Multi-Project Quickstart
 
-**Prebuilt binaries (no Rust required):** download from [GitHub Releases](https://github.com/Oceans-Niagara/gardawg/releases/latest). Headless builds suit CI and servers; `-gui` builds add the desktop dashboard.
+**Prebuilt binaries (no Rust required):** download from [GitHub Releases](https://github.com/Oceans-Niagara/gardawg/releases/latest). The open binaries are free, including CI on public repositories. Commercial `gardawg-pro-*` binaries (private CI, desktop GUI) are on the same releases page.
 
-| OS | Headless | GUI |
-|---|---|---|
-| Windows | `gardawg-windows-x86_64.exe` | `gardawg-gui-windows-x86_64.exe` |
-| macOS (Apple Silicon) | `gardawg-macos-arm64` | `gardawg-gui-macos-arm64` |
-| macOS (Intel) | `gardawg-macos-x86_64` | `gardawg-gui-macos-x86_64` |
-| Linux | `gardawg-linux-x86_64` | `gardawg-gui-linux-x86_64` |
+| OS | Binary |
+|---|---|
+| Windows | `gardawg-windows-x86_64.exe` |
+| macOS (Apple Silicon) | `gardawg-macos-arm64` |
+| macOS (Intel) | `gardawg-macos-x86_64` |
+| Linux (x86_64) | `gardawg-linux-x86_64` |
 
 ### Option 1: Global `PATH` Install (Recommended for Multiple Repos)
 
@@ -64,30 +64,34 @@ gardawg init --link
 
 ```bash
 cargo install --git https://github.com/Oceans-Niagara/gardawg
-cargo install --git https://github.com/Oceans-Niagara/gardawg --features gui
 
 gardawg check --format sarif
 gardawg budget --profile lora-sf12 --bytes 64 --hz 10
 gardawg proxy --listen 127.0.0.1:9000 --target 127.0.0.1:9001 --profile ble-1m --seed 42
 gardawg verify --profile wifi-24g-congested --udp --listen 127.0.0.1:9000 --upstream 127.0.0.1:9001 --cmd "python client.py"
-gardawg resilience --openapi openapi.yaml
 gardawg mcp
 ```
 
-**`gardawg resilience` example:** pass `--openapi openapi.yaml` (requires `schemathesis` on `PATH`) or set `[resilience] openapi_spec` / `keploy_cmd` in `gardawg.toml`. Start your API on `127.0.0.1:8080` (or set `[resilience] upstream`), then run `gardawg resilience --openapi openapi.yaml`.
+## Free vs Pro
 
-## Desktop GUI (`gardawg-gui`)
+| | Free (Apache-2.0) | Pro / Team / Enterprise |
+|---|---|---|
+| Core CLI: `check`, `budget`, `proxy`, `verify`, `fix`, `mcp`, `init`, `install` | Yes | Yes |
+| Built-in RF/serial profiles, standard SARIF | Yes | Yes |
+| CI on public / open-source repos | Unlimited | Unlimited |
+| CI on private repos | No | Team and Enterprise (Pro is local workstations only) |
+| Desktop GUI, `resilience`, `sync --check`, custom `profiles.toml`, `[agents].custom_rules`, `--baseline`, `--profile-matrix`, org-stamped SARIF | No | Yes, by tier (see Licensing below) |
 
-Download the `-gui` binary (or build with `--features gui`). Launch it with no arguments (`gardawg-gui`) and use the top toolbar **Mode** switcher to toggle anytime between **Standalone Simulator** and **Live Proxy** (with editable Listen/Target endpoints and TCP/UDP selection), or pass `--target` on the CLI to start directly in live proxy mode:
+Pro binaries are named `gardawg-pro-*` (headless) and `gardawg-pro-gui-*` (desktop dashboard) on the [releases page](https://github.com/Oceans-Niagara/gardawg/releases/latest). They are inert without a license: pass `--license-key`, set `GARDAWG_LICENSE_KEY`, or place `gardawg.lic` next to the binary. Keys are verified offline with Ed25519, so air-gapped CI works.
 
 ```powershell
-# Standalone simulator & interactive payload calculator (no --target needed)
-.\gardawg-gui-windows-x86_64.exe
+# Desktop GUI: standalone simulator, or live UDP impairment proxy with real-time plots
+.\gardawg-pro-gui-windows-x86_64.exe
+.\gardawg-pro-gui-windows-x86_64.exe gui --udp --listen 127.0.0.1:9000 --target 127.0.0.1:9001 --profile ble-1m
 
-# Live UDP impairment proxy + real-time throughput/drop plots
-.\gardawg-gui-windows-x86_64.exe gui --udp --listen 127.0.0.1:9000 --target 127.0.0.1:9001 --profile ble-1m
+# Fault-injection suite (requires schemathesis on PATH, or [resilience] keploy_cmd)
+gardawg resilience --openapi openapi.yaml
 ```
-
 ## AI Agents (MCP) & Local Models
 
 Gardawg itself is 100% offline  -  your host coding CLI (OpenCode, Claude Code, Cursor, Windsurf, etc.) chooses which LLM runs.
@@ -149,8 +153,8 @@ Offline Ed25519-signed keys (`LG1...`), verified locally with zero network calls
 
 Verify anytime with `gardawg license`.
 
-* **Free ($0):** core CLI, AST rules, quality gates, SARIF output, built-in link profiles, seeded proxy/chaos/verify, `gardawg fix --model ollama/<tag>`, stdio MCP server, and browser sandbox.
-* **Pro ($19.99 one-time  -  Local Workstations):** everything in Free, plus `gardawg resilience`, custom `profiles.toml`, local `--baseline` ratchet, and `gardawg-gui` desktop dashboard with CSV/JSON export (`ci_allowed: false`  -  local workstations only).
+* **Free ($0):** unlimited CI on public/open-source repos, core CLI, AST rules, quality gates, SARIF output, built-in link profiles, seeded proxy/chaos/verify, `gardawg fix --model ollama/<tag>`, stdio MCP server, and browser sandbox.
+* **Pro ($19.99 one-time  -  Local Workstations):** everything in Free, plus `gardawg resilience`, custom `profiles.toml`, local `--baseline` ratchet, and `gardawg-pro-gui` desktop dashboard with CSV/JSON export (`ci_allowed: false`  -  local workstations only).
 * **Team ($59.99 one-time  -  Up to 6 Seats + CI):** everything in Pro, plus CI/CD runner support (`ci_allowed: true`), `gardawg sync --check` config drift gate, `[agents].custom_rules` enforcement, and offline 90-day contributor cap (`<= 6` non-bot committers via `git shortlog`).
 * **Enterprise ($299+  -  Unlimited Seats & CI):** everything in Team with `max_seats: null` (unlimited developers & CI runners), multi-profile matrix sweeps (`gardawg check --profile-matrix ble-1m,wifi-24g-congested,lora-sf12`), and organization-stamped SARIF audit headers (`Licensed to <Org>  -  Enterprise`).
 
