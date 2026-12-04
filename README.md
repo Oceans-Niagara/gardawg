@@ -21,7 +21,7 @@ Gardawg is an offline-first Rust CLI and MCP server by [Oceans Niagara, LLC](htt
 
 ## See It in CI
 
-[gardawg-zephyr-demo](https://github.com/Oceans-Niagara/gardawg-zephyr-demo) is a small public Zephyr-style C project with a missing socket timeout and a LoRa payload overflow. The free Gardawg binary fails the build on `main` and passes on the fixed PR, with no license needed on a public repo.
+[gardawg-zephyr-demo](https://github.com/Oceans-Niagara/gardawg-zephyr-demo) is a small public Zephyr-style C project with a missing socket timeout and a LoRa payload overflow. The free Gardawg binary passes on `main` and blocks [PR #2](https://github.com/Oceans-Niagara/gardawg-zephyr-demo/pull/2), with no license needed on a public repo.
 ## Install & Multi-Project Quickstart
 
 **Prebuilt binaries (no Rust required):** download from [GitHub Releases](https://github.com/Oceans-Niagara/gardawg/releases/latest). The open binaries are free, including CI on public repositories. Commercial `gardawg-pro-*` binaries (private CI, desktop GUI) are on the same releases page.
