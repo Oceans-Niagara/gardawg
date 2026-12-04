@@ -141,13 +141,20 @@ List physical-layer RF/serial link profiles (`lora-sf12`, `ble-1m`, `wifi-24g-co
 
 See [BENCHMARKS.md](BENCHMARKS.md) for latency measurements (`45 ms` median `check`) and a 46-run controlled agent evaluation (`0/5` -> `5/5` bilateral CRC-16/CCITT-FALSE and binary framing on constrained UART/LoRa tasks).
 
-## Licensing
+### Licensing & Commercial Editions
 
-Gardawg is open-core. The CLI and core engine in this repository are licensed under the **Apache-2.0 license ([Apache-2.0](LICENSE))** and are free to use, including in CI on public/open-source repositories. Commercial editions (**Pro**, **Team**, and **Enterprise**) add private-CI authorization, the desktop GUI, the resilience suite, `sync --check`, custom profiles, baseline ratcheting, and org-stamped SARIF audit headers, and are available from Oceans Niagara, LLC at [oceansniagara.com](https://oceansniagara.com).
+Gardawg is open-core. The core CLI and engine in this repository are licensed under **Apache-2.0** and are free to use, including in CI on public/open-source repositories.
 
-Offline Ed25519-signed keys (`LG1...`), verified locally with zero network calls. Perpetual, one-time purchase.
+Commercial editions (**Pro**, **Team**, and **Enterprise**) unlock additional local and CI capabilities using **offline Ed25519-signed license keys (`LG1...`)** verified locally with zero network calls:
 
-**License lookup order (first match wins):**
+* **Free (Apache-2.0):** Core CLI, AST rules, quality gates, SARIF output, built-in link profiles, seeded proxy/chaos/verify, `gardawg fix --model ollama/<tag>`, stdio MCP server, and browser sandbox.
+* **Pro (Local Workstations):** Adds `gardawg resilience`, custom `profiles.toml`, local `--baseline` ratchet, and `gardawg-pro-gui` desktop dashboard with CSV/JSON export (`ci_allowed: false`).
+* **Team (Up to 6 Seats + CI):** Adds CI/CD runner authorization (`ci_allowed: true`), `gardawg sync --check` config drift gate, `[agents].custom_rules` enforcement, and offline 90-day contributor cap (`<= 6` non-bot committers via `git shortlog`).
+* **Enterprise (Unlimited Seats & CI):** Adds unlimited developers & CI runners (`max_seats: null`), multi-profile matrix sweeps (`gardawg check --profile-matrix ble-1m,wifi-24g-congested,lora-sf12`), and organization-stamped SARIF audit headers (`Licensed to <Org> - Enterprise`).
+
+See [oceansniagara.com/gardawg](https://oceansniagara.com/gardawg) for current pricing and licensing details.
+
+**License Lookup Order (first match wins):**
 1. `--license-key <key-or-path>`
 2. `GARDAWG_LICENSE_KEY` (or `LINKGUARD_LICENSE`) environment variable
 3. `./gardawg.lic` (or `./linkguard.lic`) in the current working directory
@@ -156,10 +163,7 @@ Offline Ed25519-signed keys (`LG1...`), verified locally with zero network calls
 
 Verify anytime with `gardawg license`.
 
-* **Free ($0):** unlimited CI on public/open-source repos, core CLI, AST rules, quality gates, SARIF output, built-in link profiles, seeded proxy/chaos/verify, `gardawg fix --model ollama/<tag>`, stdio MCP server, and browser sandbox.
-* **Pro ($19.99 one-time  -  Local Workstations):** everything in Free, plus `gardawg resilience`, custom `profiles.toml`, local `--baseline` ratchet, and `gardawg-pro-gui` desktop dashboard with CSV/JSON export (`ci_allowed: false`  -  local workstations only).
-* **Team ($59.99 one-time  -  Up to 6 Seats + CI):** everything in Pro, plus CI/CD runner support (`ci_allowed: true`), `gardawg sync --check` config drift gate, `[agents].custom_rules` enforcement, and offline 90-day contributor cap (`<= 6` non-bot committers via `git shortlog`).
-* **Enterprise ($299+  -  Unlimited Seats & CI):** everything in Team with `max_seats: null` (unlimited developers & CI runners), multi-profile matrix sweeps (`gardawg check --profile-matrix ble-1m,wifi-24g-congested,lora-sf12`), and organization-stamped SARIF audit headers (`Licensed to <Org>  -  Enterprise`).
+---
 
 © 2026 Oceans Niagara, LLC • connect@oceansniagara.com
 
