@@ -822,7 +822,15 @@ pub fn audit_with_policy(data: &[u8], policy: AuditPolicy) -> Report {
     if has_dft {
         sp22_raw.push(dft_p(data));
     }
-    let sp22_adj = holm_bonferroni(&sp22_raw);
+    let sweep = spectral_peak_sweep(data);
+    let (_lag, max_r, lag_p) = lag_autocorr_sweep(data);
+    let mut fam_raw = sp22_raw.clone();
+    fam_raw.push(sweep.p_adjusted);
+    fam_raw.push(lag_p);
+    let fam_adj = holm_bonferroni(&fam_raw);
+    let sp22_adj: Vec<f64> = fam_adj[..sp22_raw.len()].to_vec();
+    let sweep_adj = fam_adj[sp22_raw.len()];
+    let lag_adj = fam_adj[sp22_raw.len() + 1];
 
     let push_p = |gates: &mut Vec<GateResult>, id: &str, raw: f64, adj: f64, note: &str| {
         let v = if adj >= params.p_alpha { Verdict::Pass } else { Verdict::Fail };
@@ -837,23 +845,21 @@ pub fn audit_with_policy(data: &[u8], policy: AuditPolicy) -> Report {
     }
 
     // 4. QFT Multi-Stride Periodicity Sweep & Lag-k Autocorrelation
-    let sweep = spectral_peak_sweep(data);
     gates.push(gate(
         "qft.stride_sweep",
-        if sweep.p_adjusted >= params.p_alpha { Verdict::Pass } else { Verdict::Fail },
+        if sweep_adj >= params.p_alpha { Verdict::Pass } else { Verdict::Fail },
         sweep.peak_snr_db,
         params.p_alpha,
-        Some(sweep.p_adjusted),
+        Some(sweep_adj),
         "worst-stride peak SNR (dB); Holm-Bonferroni p_adjusted",
     ));
 
-    let (_lag, max_r, lag_p) = lag_autocorr_sweep(data);
     gates.push(gate(
         "serial.lag_autocorr",
-        if lag_p >= params.p_alpha { Verdict::Pass } else { Verdict::Fail },
+        if lag_adj >= params.p_alpha { Verdict::Pass } else { Verdict::Fail },
         max_r,
         params.p_alpha,
-        Some(lag_p),
+        Some(lag_adj),
         "max |lag-k| bit correlation (k=1..32); Holm-Bonferroni p_adjusted",
     ));
 

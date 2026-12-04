@@ -1,11 +1,17 @@
 /* tslint:disable */
 /* eslint-disable */
 export const memory: WebAssembly.Memory;
+export const audit_base64_json: (a: number, b: number) => [number, number];
+export const audit_bytes_json: (a: number, b: number) => [number, number];
+export const audit_bytes_with_policy_json: (a: number, b: number, c: number, d: number) => [number, number];
+export const audit_diff_bytes_json: (a: number, b: number, c: number, d: number) => [number, number];
+export const audit_diff_bytes_with_policy_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
+export const audit_hex_json: (a: number, b: number) => [number, number];
 export const evaluate_custom_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number];
 export const evaluate_payload_json: (a: number, b: number, c: number, d: number) => [number, number];
 export const list_profiles_json: () => [number, number];
 export const __wbindgen_externrefs: WebAssembly.Table;
-export const __wbindgen_free: (a: number, b: number, c: number) => void;
 export const __wbindgen_malloc: (a: number, b: number) => number;
 export const __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
+export const __wbindgen_free: (a: number, b: number, c: number) => void;
 export const __wbindgen_start: () => void;
