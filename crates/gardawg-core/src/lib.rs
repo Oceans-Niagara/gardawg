@@ -1,3 +1,4 @@
+pub mod audit;
 pub mod analyzer;
 pub mod budgets;
 pub mod chaos;

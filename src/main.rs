@@ -3,7 +3,8 @@ use gardawg_core::budgets::{evaluate_payload_checks, load_standalone_budgets};
 use gardawg_core::config::{self, GardawgConfig};
 use gardawg_core::physics::{all_profiles_with_hooks, evaluate_payload, resolve_profile_with_hooks};
 use gardawg_core::proxy::{self, ProxyTransport};
-use gardawg_core::sarif::{to_sarif_with_org, CheckReport, Severity};
+use gardawg_core::audit::{self, Verdict};
+use gardawg_core::sarif::{audit_to_sarif, to_sarif_with_org, CheckReport, Severity};
 use gardawg_core::verify::{run_verify, VerifyOptions};
 use gardawg_core::{analyzer, chaos, fix, gate, mcp, physics, scaffold, EditionHooks, OpenEditionHooks};
 use clap::{Parser, Subcommand, ValueEnum};
@@ -223,6 +224,32 @@ enum Commands {
         /// Preview repairs without modifying files on disk
         #[arg(long)]
         dry_run: bool,
+    },
+
+    /// Audit raw binary payload, key, or capture for entropy/structural/periodicity leaks
+    Audit {
+        /// Input file path (or omit and pass --hex, --base64, or --stdin)
+        path: Option<PathBuf>,
+        /// Hex-encoded input bytes
+        #[arg(long)]
+        hex: Option<String>,
+        /// Base64-encoded input bytes
+        #[arg(long)]
+        base64: Option<String>,
+        /// Read raw bytes from stdin
+        #[arg(long)]
+        stdin: bool,
+        /// Optional second file to XOR-diff against (detects reused nonces / two-time pad)
+        #[arg(long)]
+        diff: Option<PathBuf>,
+        #[arg(long, value_enum, default_value = "json")]
+        format: OutputFormat,
+        /// Optional output file path
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Treat inconclusive (e.g. <64B buffer) as non-zero exit
+        #[arg(long)]
+        fail_on_inconclusive: bool,
     },
 
     /// Start unified MCP JSON-RPC 2.0 server over stdio
@@ -624,6 +651,89 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             )
             .await?;
             Ok(if clean { ExitCode::SUCCESS } else { ExitCode::from(1) })
+        }
+
+        Commands::Audit {
+            path,
+            hex,
+            base64,
+            stdin,
+            diff,
+            format,
+            output,
+            fail_on_inconclusive,
+        } => {
+            let (data, target_label) = if let Some(ref p) = path {
+                let resolved = if p.is_absolute() { p.clone() } else { workspace.join(p) };
+                (std::fs::read(&resolved)?, p.display().to_string())
+            } else if let Some(ref hx) = hex {
+                (audit::decode_hex(hx).map_err(|e| anyhow::anyhow!(e))?, "inline-hex".to_string())
+            } else if let Some(ref b64) = base64 {
+                (audit::decode_base64(b64).map_err(|e| anyhow::anyhow!(e))?, "inline-base64".to_string())
+            } else if stdin {
+                use std::io::Read;
+                let mut buf = Vec::new();
+                std::io::stdin().read_to_end(&mut buf)?;
+                (buf, "stdin".to_string())
+            } else {
+                anyhow::bail!("Provide a file path, --hex, --base64, or --stdin");
+            };
+
+            let (report, diff_report) = if let Some(ref dp) = diff {
+                let resolved = if dp.is_absolute() { dp.clone() } else { workspace.join(dp) };
+                let other = std::fs::read(&resolved)?;
+                let d = audit::audit_diff(&data, &other);
+                let r = d.xor_report.clone();
+                (r, Some(d))
+            } else {
+                (audit::audit(&data), None)
+            };
+
+            let overall = report.overall();
+            let rendered = match format {
+                OutputFormat::Json => {
+                    if let Some(ref d) = diff_report {
+                        serde_json::to_string_pretty(d)?
+                    } else {
+                        serde_json::to_string_pretty(&report)?
+                    }
+                }
+                OutputFormat::Sarif => {
+                    let sarif = audit_to_sarif(&report, &target_label, hooks.sarif_org_stamp().as_deref());
+                    serde_json::to_string_pretty(&sarif)?
+                }
+                OutputFormat::Text => {
+                    let mut lines = vec![format!(
+                        "Gardawg Audit [{overall:?}] | len={} B | tier={:?} | sha256={}",
+                        report.input_len,
+                        report.tier,
+                        report.input_sha256.as_deref().unwrap_or("-")
+                    )];
+                    if let Some(ref d) = diff_report {
+                        lines.push(format!("  diff_nmi={:.4} (compared {} B)", d.nmi, d.len_compared));
+                    }
+                    if let Some(h) = report.min_entropy_bpb {
+                        lines.push(format!("  min_entropy={h:.3} bits/byte | pq_margin={:.1} bits", report.pq_margin_bits.unwrap_or(0.0)));
+                    }
+                    if let Some(ref s) = report.sweep {
+                        lines.push(format!("  worst_stride={} bits | peak_snr={:.2} dB | p_adj={:.4}", s.worst_stride_bits, s.peak_snr_db, s.p_adjusted));
+                    }
+                    for g in &report.gates {
+                        let adj = g.p_adjusted.map(|p| format!(" p_adj={p:.4}")).unwrap_or_default();
+                        lines.push(format!("  [{:?}] {} metric={:.4} thresh={:.4}{adj} - {}", g.verdict, g.id, g.metric, g.threshold, g.note));
+                    }
+                    lines.join("\n")
+                }
+            };
+
+            if let Some(ref out_path) = output {
+                std::fs::write(out_path, format!("{rendered}\n"))?;
+            } else {
+                println!("{rendered}");
+            }
+
+            let failed = overall == Verdict::Fail || (fail_on_inconclusive && overall == Verdict::Inconclusive);
+            Ok(if failed { ExitCode::from(1) } else { ExitCode::SUCCESS })
         }
 
         Commands::Mcp => {

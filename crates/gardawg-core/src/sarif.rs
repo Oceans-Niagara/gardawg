@@ -202,3 +202,58 @@ pub fn to_sarif_with_org(
         "runs": [run]
     })
 }
+
+pub fn audit_to_sarif(report: &crate::audit::Report, target_uri: &str, enterprise_org: Option<&str>) -> Value {
+    use crate::audit::Verdict;
+    let uri = normalize_sarif_uri(target_uri);
+    let mut rules_map: BTreeMap<String, Value> = BTreeMap::new();
+    let mut results: Vec<Value> = Vec::new();
+
+    for g in &report.gates {
+        if g.verdict == Verdict::Pass {
+            continue;
+        }
+        let level = match g.verdict {
+            Verdict::Fail => "error",
+            Verdict::Inconclusive => "warning",
+            Verdict::Pass => "note",
+        };
+        rules_map.entry(g.id.clone()).or_insert_with(|| {
+            json!({
+                "id": g.id,
+                "name": g.id,
+                "shortDescription": { "text": g.note },
+                "defaultConfiguration": { "level": level },
+                "properties": { "tool": "gardawg-audit", "tags": ["gardawg", "entropy", level] }
+            })
+        });
+        let adj = g.p_adjusted.map(|p| format!(", p_adj={p:.4}")).unwrap_or_default();
+        results.push(json!({
+            "ruleId": g.id,
+            "level": level,
+            "message": { "text": format!("{} (metric={:.4}, threshold={:.4}{adj})", g.note, g.metric, g.threshold) },
+            "locations": [{
+                "physicalLocation": {
+                    "artifactLocation": { "uri": uri, "uriBaseId": "%SRCROOT%" },
+                    "region": { "startLine": 1, "startColumn": 1 }
+                }
+            }]
+        }));
+    }
+
+    let rules: Vec<Value> = rules_map.into_values().collect();
+    let driver = match enterprise_org {
+        Some(org) => json!({
+            "name": "gardawg",
+            "version": env!("CARGO_PKG_VERSION"),
+            "rules": rules,
+            "properties": { "licenseAudit": format!("Licensed to {org}") }
+        }),
+        None => json!({ "name": "gardawg", "version": env!("CARGO_PKG_VERSION"), "rules": rules }),
+    };
+    json!({
+        "$schema": SARIF_SCHEMA,
+        "version": "2.1.0",
+        "runs": [{ "tool": { "driver": driver }, "results": results }]
+    })
+}

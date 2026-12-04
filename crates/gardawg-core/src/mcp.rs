@@ -184,6 +184,30 @@ pub async fn run_mcp_stdio(workspace: PathBuf, custom_profiles: Option<PathBuf>)
                             "required": ["command"],
                             "additionalProperties": false
                         }
+                    }                    ,
+                    {
+                        "name": "audit_payload",
+                        "title": "Audit Entropy & Structure of Binary Payload",
+                        "description": "Run clean-room NIST SP 800-90B/22 entropy/statistical gates, multi-stride QFT periodicity sweep, and lag-k autocorrelation on raw bytes (via file path, hex, or base64), with optional XOR-collapse diff against a second payload to detect nonce reuse.",
+                        "annotations": {
+                            "title": "Audit Entropy & Structure of Binary Payload",
+                            "readOnlyHint": true,
+                            "destructiveHint": false,
+                            "idempotentHint": true,
+                            "openWorldHint": false
+                        },
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "path": { "type": "string", "description": "Relative file path inside workspace to audit." },
+                                "hex": { "type": "string", "description": "Hex-encoded payload bytes." },
+                                "base64": { "type": "string", "description": "Base64-encoded payload bytes." },
+                                "diff_path": { "type": "string", "description": "Optional second file path for XOR-collapse/NMI diff." },
+                                "diff_hex": { "type": "string", "description": "Optional second hex payload for XOR-collapse/NMI diff." },
+                                "diff_base64": { "type": "string", "description": "Optional second base64 payload for XOR-collapse/NMI diff." }
+                            },
+                            "additionalProperties": false
+                        }
                     }
                 ]
             })),
@@ -365,6 +389,43 @@ async fn handle_tool_call(
             }
         }
 
-        _ => Err((-32601, format!("Unknown tool: {tool_name}"))),
+                "audit_payload" => {
+            let load_bytes = |p: Option<&str>, h: Option<&str>, b: Option<&str>| -> Result<Vec<u8>, String> {
+                if let Some(rel) = p {
+                    std::fs::read(workspace.join(rel)).map_err(|e| format!("failed to read {rel}: {e}"))
+                } else if let Some(hx) = h {
+                    crate::audit::decode_hex(hx)
+                } else if let Some(b64) = b {
+                    crate::audit::decode_base64(b64)
+                } else {
+                    Err("provide one of 'path', 'hex', or 'base64'".into())
+                }
+            };
+            let data = match load_bytes(args["path"].as_str(), args["hex"].as_str(), args["base64"].as_str()) {
+                Ok(d) => d,
+                Err(e) => return Ok(json!({ "isError": true, "content": [{ "type": "text", "text": e }] })),
+            };
+            let has_diff = args["diff_path"].is_string() || args["diff_hex"].is_string() || args["diff_base64"].is_string();
+            if has_diff {
+                let other = match load_bytes(args["diff_path"].as_str(), args["diff_hex"].as_str(), args["diff_base64"].as_str()) {
+                    Ok(d) => d,
+                    Err(e) => return Ok(json!({ "isError": true, "content": [{ "type": "text", "text": e }] })),
+                };
+                let diff = crate::audit::audit_diff(&data, &other);
+                let is_err = diff.xor_report.overall() == crate::audit::Verdict::Fail;
+                Ok(json!({
+                    "isError": is_err,
+                    "content": [{ "type": "text", "text": serde_json::to_string_pretty(&diff).unwrap_or_default() }]
+                }))
+            } else {
+                let rep = crate::audit::audit(&data);
+                let is_err = rep.overall() == crate::audit::Verdict::Fail;
+                Ok(json!({
+                    "isError": is_err,
+                    "content": [{ "type": "text", "text": serde_json::to_string_pretty(&rep).unwrap_or_default() }]
+                }))
+            }
+        }
+_ => Err((-32601, format!("Unknown tool: {tool_name}"))),
     }
 }
