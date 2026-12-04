@@ -48,3 +48,32 @@ pub fn evaluate_custom_json(
     let report = evaluate_payload(&prof, payload_bytes, hz);
     serde_json::to_string(&report).unwrap_or_else(|e| format!("{{\"error\":\"{e}\"}}"))
 }
+
+#[path = "../../crates/gardawg-core/src/audit.rs"]
+mod audit;
+
+#[wasm_bindgen]
+pub fn audit_bytes_json(data: &[u8]) -> String {
+    serde_json::to_string(&audit::audit(data)).unwrap_or_else(|e| format!("{{\"error\":\"{e}\"}}"))
+}
+
+#[wasm_bindgen]
+pub fn audit_hex_json(hex: &str) -> String {
+    match audit::decode_hex(hex) {
+        Ok(bytes) => audit_bytes_json(&bytes),
+        Err(e) => format!("{{\"error\":\"{e}\"}}"),
+    }
+}
+
+#[wasm_bindgen]
+pub fn audit_base64_json(b64: &str) -> String {
+    match audit::decode_base64(b64) {
+        Ok(bytes) => audit_bytes_json(&bytes),
+        Err(e) => format!("{{\"error\":\"{e}\"}}"),
+    }
+}
+
+#[wasm_bindgen]
+pub fn audit_diff_bytes_json(a: &[u8], b: &[u8]) -> String {
+    serde_json::to_string(&audit::audit_diff(a, b)).unwrap_or_else(|e| format!("{{\"error\":\"{e}\"}}"))
+}
