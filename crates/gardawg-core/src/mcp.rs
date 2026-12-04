@@ -204,7 +204,8 @@ pub async fn run_mcp_stdio(workspace: PathBuf, custom_profiles: Option<PathBuf>)
                                 "base64": { "type": "string", "description": "Base64-encoded payload bytes." },
                                 "diff_path": { "type": "string", "description": "Optional second file path for XOR-collapse/NMI diff." },
                                 "diff_hex": { "type": "string", "description": "Optional second hex payload for XOR-collapse/NMI diff." },
-                                "diff_base64": { "type": "string", "description": "Optional second base64 payload for XOR-collapse/NMI diff." }
+                                "diff_base64": { "type": "string", "description": "Optional second base64 payload for XOR-collapse/NMI diff." },
+                                "policy": { "type": "string", "enum": ["default", "pqc-key-material", "csprng-stream", "ml-kem-ciphertext", "rf-telemetry-trace"], "default": "default", "description": "Audit threshold policy profile." }
                             },
                             "additionalProperties": false
                         }
@@ -411,14 +412,16 @@ async fn handle_tool_call(
                     Ok(d) => d,
                     Err(e) => return Ok(json!({ "isError": true, "content": [{ "type": "text", "text": e }] })),
                 };
-                let diff = crate::audit::audit_diff(&data, &other);
+                let pol = match crate::audit::AuditPolicy::parse(args["policy"].as_str().unwrap_or("default")) { Ok(p) => p, Err(e) => return Ok(json!({ "isError": true, "content": [{ "type": "text", "text": e }] })) };
+                let diff = crate::audit::audit_diff_with_policy(&data, &other, pol);
                 let is_err = diff.xor_report.overall() == crate::audit::Verdict::Fail;
                 Ok(json!({
                     "isError": is_err,
                     "content": [{ "type": "text", "text": serde_json::to_string_pretty(&diff).unwrap_or_default() }]
                 }))
             } else {
-                let rep = crate::audit::audit(&data);
+                let pol = match crate::audit::AuditPolicy::parse(args["policy"].as_str().unwrap_or("default")) { Ok(p) => p, Err(e) => return Ok(json!({ "isError": true, "content": [{ "type": "text", "text": e }] })) };
+                let rep = crate::audit::audit_with_policy(&data, pol);
                 let is_err = rep.overall() == crate::audit::Verdict::Fail;
                 Ok(json!({
                     "isError": is_err,

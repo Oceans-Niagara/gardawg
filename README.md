@@ -5,7 +5,8 @@
 Gardawg is an offline-first Rust CLI and MCP server by [Oceans Niagara, LLC](https://oceansniagara.com), built for embedded C/C++ and firmware teams. It enforces deterministic AST rules and quality gates on your code, checks payloads against real physical-layer limits (LoRa, BLE, Wi-Fi, LEO satellite, UART), and runs seeded chaos/impairment proxies, with zero LLM dependencies inside Gardawg and zero code leaving your machine. It also gives AI coding agents deterministic guardrails over MCP. AST rules cover C, C++, Rust, Python, TypeScript, and JavaScript. CI is free on public/open-source repositories; private CI uses an offline-verified Ed25519 license key.
 
 - **Website, WASM sandbox & licensing:** https://oceans-niagara.github.io/gardawg/
-- **Interactive sandbox:** https://oceans-niagara.github.io/gardawg/sandbox.html
+- **Interactive link sandbox:** https://oceans-niagara.github.io/gardawg/sandbox.html
+- **Entropy & PQC triage bench:** https://oceansniagara.com/see-your-data/
 
 ## What It Catches
 
@@ -15,6 +16,7 @@ Gardawg is an offline-first Rust CLI and MCP server by [Oceans Niagara, LLC](htt
 * **`GR004`-`GR005` Swallowed errors & stubs:** empty `catch`/`except: pass`, ignored C returns, non-atomic state writes, `todo!()`, `NotImplementedError`, and placeholder comments.
 * **`GR006`-`GR007` Security & panics:** hardcoded secrets (`sk_live_`, `AKIA`, `ghp_`, private keys), `eval`/`exec`/`shell=True`/`strcpy`, and non-test Rust `.unwrap()`.
 * **Link budgets & AST rules:** `budget` computes the Shannon ceiling, MTU fragmentation, airtime, and BER loss; `--link` adds loop-send batching, framing, and timeout checks.
+* **Entropy, periodicity & nonce reuse (udit):** clean-room NIST SP 800-90B/22 triage, QFT multi-stride sweep, lag-k autocorrelation, and XOR-collapse --diff (gardawg audit --format sarif).
 * **Chaos, verify & SARIF:** seeded TCP/UDP/HTTP impairment proxies, `gardawg verify`, and OASIS SARIF 2.1.0 output (`--format sarif`).
 
 `init` detects your stack and generates `gardawg.toml`, `AGENTS.md`, `.mcp.json`, and `opencode.json`. Re-sync them after editing `gardawg.toml` with `gardawg sync`.
@@ -69,6 +71,7 @@ gardawg init --link
 cargo install --git https://github.com/Oceans-Niagara/gardawg
 
 gardawg check --format sarif
+gardawg audit payload.bin --policy pqc-key-material --format sarif
 gardawg budget --profile lora-sf12 --bytes 64 --hz 10
 gardawg proxy --listen 127.0.0.1:9000 --target 127.0.0.1:9001 --profile ble-1m --seed 42
 gardawg verify --profile wifi-24g-congested --udp --listen 127.0.0.1:9000 --upstream 127.0.0.1:9001 --cmd "python client.py"
@@ -109,7 +112,7 @@ gardawg fix --model ollama/qwen2.5-coder:1.5b --file src/client.py --dry-run
 ```
 ## Tools
 
-When run as an MCP server (`gardawg mcp`), Gardawg exposes the following four tools to AI coding agents:
+When run as an MCP server (`gardawg mcp`), Gardawg exposes the following five tools to AI coding agents:
 
 ### `list_link_profiles`
 List physical-layer RF/serial link profiles (`lora-sf12`, `ble-1m`, `wifi-24g-congested`, `leo-sat`, `uart-9600`, plus licensed custom profiles).
@@ -138,6 +141,15 @@ List physical-layer RF/serial link profiles (`lora-sf12`, `ble-1m`, `wifi-24g-co
 - `duration_secs` *(integer, optional, default `4`)*: Duration of the smoke test in seconds.
 - `udp` *(boolean, optional, default `false`)*: Use UDP proxy mode instead of TCP/HTTP.
 
+
+
+### `audit_payload`
+**Binary & entropy triage:** Run clean-room NIST SP 800-90B/22 entropy gates, multi-stride QFT periodicity sweep, and lag-k autocorrelation on raw bytes, with optional XOR-collapse diff to catch reused nonces.
+- `path` *(string, optional)*: Relative file path inside workspace.
+- `hex` *(string, optional)*: Hex-encoded payload bytes.
+- `base64` *(string, optional)*: Base64-encoded payload bytes.
+- `diff_path` / `diff_hex` / `diff_base64` *(string, optional)*: Second payload for XOR-collapse/NMI diff.
+- `policy` *(string, optional, default `"default"`)*: Threshold profile (`default`, `pqc-key-material`, `csprng-stream`, `ml-kem-ciphertext`, `rf-telemetry-trace`).
 
 See [BENCHMARKS.md](BENCHMARKS.md) for latency measurements (`45 ms` median `check`) and a 46-run controlled agent evaluation (`0/5` -> `5/5` bilateral CRC-16/CCITT-FALSE and binary framing on constrained UART/LoRa tasks).
 

@@ -3,7 +3,7 @@ use gardawg_core::budgets::{evaluate_payload_checks, load_standalone_budgets};
 use gardawg_core::config::{self, GardawgConfig};
 use gardawg_core::physics::{all_profiles_with_hooks, evaluate_payload, resolve_profile_with_hooks};
 use gardawg_core::proxy::{self, ProxyTransport};
-use gardawg_core::audit::{self, Verdict};
+use gardawg_core::audit::{self, AuditPolicy, Verdict};
 use gardawg_core::sarif::{audit_to_sarif, to_sarif_with_org, CheckReport, Severity};
 use gardawg_core::verify::{run_verify, VerifyOptions};
 use gardawg_core::{analyzer, chaos, fix, gate, mcp, physics, scaffold, EditionHooks, OpenEditionHooks};
@@ -247,6 +247,9 @@ enum Commands {
         /// Optional output file path
         #[arg(short, long)]
         output: Option<PathBuf>,
+        /// Threshold policy profile (default, pqc-key-material, csprng-stream, ml-kem-ciphertext, rf-telemetry-trace)
+        #[arg(long, default_value = "default")]
+        policy: String,
         /// Treat inconclusive (e.g. <64B buffer) as non-zero exit
         #[arg(long)]
         fail_on_inconclusive: bool,
@@ -661,6 +664,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             diff,
             format,
             output,
+            policy,
             fail_on_inconclusive,
         } => {
             let (data, target_label) = if let Some(ref p) = path {
@@ -682,11 +686,12 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             let (report, diff_report) = if let Some(ref dp) = diff {
                 let resolved = if dp.is_absolute() { dp.clone() } else { workspace.join(dp) };
                 let other = std::fs::read(&resolved)?;
-                let d = audit::audit_diff(&data, &other);
+                let pol = AuditPolicy::parse(&policy).map_err(|e| anyhow::anyhow!(e))?;
+                let d = audit::audit_diff_with_policy(&data, &other, pol);
                 let r = d.xor_report.clone();
                 (r, Some(d))
             } else {
-                (audit::audit(&data), None)
+                (audit::audit_with_policy(&data, AuditPolicy::parse(&policy).map_err(|e| anyhow::anyhow!(e))?), None)
             };
 
             let overall = report.overall();

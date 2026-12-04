@@ -3,6 +3,69 @@ use serde::{Deserialize, Serialize};
 use std::f64::consts::{PI, SQRT_2};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AuditPolicy {
+    Default,
+    PqcKeyMaterial,
+    CsprngStream,
+    MlKemCiphertext,
+    RfTelemetryTrace,
+}
+
+impl AuditPolicy {
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "" | "default" => Ok(Self::Default),
+            "pqc-key-material" | "pqc" => Ok(Self::PqcKeyMaterial),
+            "csprng-stream" | "csprng" => Ok(Self::CsprngStream),
+            "ml-kem-ciphertext" | "ml-kem" => Ok(Self::MlKemCiphertext),
+            "rf-telemetry-trace" | "rf-telemetry" | "rf" => Ok(Self::RfTelemetryTrace),
+            other => Err(format!(
+                "unknown audit policy '{other}' (expected: default, pqc-key-material, csprng-stream, ml-kem-ciphertext, rf-telemetry-trace)"
+            )),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::PqcKeyMaterial => "pqc-key-material",
+            Self::CsprngStream => "csprng-stream",
+            Self::MlKemCiphertext => "ml-kem-ciphertext",
+            Self::RfTelemetryTrace => "rf-telemetry-trace",
+        }
+    }
+}
+
+struct PolicyParams {
+    p_alpha: f64,
+    mcv_small: f64,
+    mcv_medium: f64,
+    mcv_large: f64,
+    collision_min: f64,
+    check_pq_margin: bool,
+}
+
+impl AuditPolicy {
+    fn params(self) -> PolicyParams {
+        match self {
+            Self::Default | Self::MlKemCiphertext => PolicyParams {
+                p_alpha: 0.01, mcv_small: 2.0, mcv_medium: 4.0, mcv_large: 7.0, collision_min: 6.0, check_pq_margin: false,
+            },
+            Self::PqcKeyMaterial => PolicyParams {
+                p_alpha: 0.01, mcv_small: 2.5, mcv_medium: 4.5, mcv_large: 7.2, collision_min: 6.5, check_pq_margin: true,
+            },
+            Self::CsprngStream => PolicyParams {
+                p_alpha: 0.01, mcv_small: 2.5, mcv_medium: 4.5, mcv_large: 7.2, collision_min: 6.5, check_pq_margin: false,
+            },
+            Self::RfTelemetryTrace => PolicyParams {
+                p_alpha: 0.005, mcv_small: 1.5, mcv_medium: 2.5, mcv_large: 5.0, collision_min: 4.0, check_pq_margin: false,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Tier {
     Tiny,   // < 64 B: structural checks only
@@ -60,6 +123,7 @@ pub struct Report {
     pub schema_version: String,
     pub input_len: usize,
     pub input_sha256: Option<String>,
+    pub policy: AuditPolicy,
     pub tier: Tier,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub min_entropy_bpb: Option<f64>,
@@ -677,17 +741,13 @@ pub fn normalized_mutual_info(a: &[u8], b: &[u8]) -> f64 {
     }
 }
 
-fn mcv_threshold(tier: Tier) -> f64 {
-    match tier {
-        Tier::Tiny => 0.0,
-        Tier::Small => 2.0,
-        Tier::Medium => 4.0,
-        Tier::Large => 7.0,
-    }
+pub fn audit(data: &[u8]) -> Report {
+    audit_with_policy(data, AuditPolicy::Default)
 }
 
-pub fn audit(data: &[u8]) -> Report {
+pub fn audit_with_policy(data: &[u8], policy: AuditPolicy) -> Report {
     let tier = Tier::from_len(data.len());
+    let params = policy.params();
     let digest = sha256_hex(data);
     let mut gates = Vec::new();
 
@@ -715,6 +775,7 @@ pub fn audit(data: &[u8]) -> Report {
             schema_version: "1".into(),
             input_len: data.len(),
             input_sha256: Some(digest),
+            policy,
             tier,
             min_entropy_bpb: None,
             pq_margin_bits: None,
@@ -726,7 +787,12 @@ pub fn audit(data: &[u8]) -> Report {
 
     // 2. SP 800-90B Min-Entropy
     let h_mcv = mcv_min_entropy(data);
-    let th = mcv_threshold(tier);
+    let th = match tier {
+        Tier::Tiny => 0.0,
+        Tier::Small => params.mcv_small,
+        Tier::Medium => params.mcv_medium,
+        Tier::Large => params.mcv_large,
+    };
     let mcv_v = if h_mcv >= th {
         Verdict::Pass
     } else if tier == Tier::Small && h_mcv >= 1.0 {
@@ -738,8 +804,8 @@ pub fn audit(data: &[u8]) -> Report {
 
     let h_eff_bpb = if tier == Tier::Large {
         let h_col_bpb = collision_min_entropy_per_bit(data) * 8.0;
-        let cv = if h_col_bpb >= 6.0 { Verdict::Pass } else { Verdict::Fail };
-        gates.push(gate("nist90b.collision", cv, h_col_bpb, 6.0, None, "binary collision min-entropy bits/byte"));
+        let cv = if h_col_bpb >= params.collision_min { Verdict::Pass } else { Verdict::Fail };
+        gates.push(gate("nist90b.collision", cv, h_col_bpb, params.collision_min, None, "binary collision min-entropy bits/byte"));
         h_mcv.min(h_col_bpb)
     } else {
         h_mcv
@@ -759,8 +825,8 @@ pub fn audit(data: &[u8]) -> Report {
     let sp22_adj = holm_bonferroni(&sp22_raw);
 
     let push_p = |gates: &mut Vec<GateResult>, id: &str, raw: f64, adj: f64, note: &str| {
-        let v = if adj >= 0.01 { Verdict::Pass } else { Verdict::Fail };
-        gates.push(gate(id, v, raw, 0.01, Some(adj), note));
+        let v = if adj >= params.p_alpha { Verdict::Pass } else { Verdict::Fail };
+        gates.push(gate(id, v, raw, params.p_alpha, Some(adj), note));
     };
     push_p(&mut gates, "nist22.monobit", p_mono, sp22_adj[0], "frequency (monobit) p-value");
     push_p(&mut gates, "nist22.block_freq", p_blk, sp22_adj[1], "block frequency p-value");
@@ -774,29 +840,41 @@ pub fn audit(data: &[u8]) -> Report {
     let sweep = spectral_peak_sweep(data);
     gates.push(gate(
         "qft.stride_sweep",
-        if sweep.p_adjusted >= 0.01 { Verdict::Pass } else { Verdict::Fail },
+        if sweep.p_adjusted >= params.p_alpha { Verdict::Pass } else { Verdict::Fail },
         sweep.peak_snr_db,
-        0.01,
+        params.p_alpha,
         Some(sweep.p_adjusted),
-        "worst-stride peak SNR (dB); Holm-Bonferroni p_adjusted >= 0.01",
+        "worst-stride peak SNR (dB); Holm-Bonferroni p_adjusted",
     ));
 
     let (_lag, max_r, lag_p) = lag_autocorr_sweep(data);
     gates.push(gate(
         "serial.lag_autocorr",
-        if lag_p >= 0.01 { Verdict::Pass } else { Verdict::Fail },
+        if lag_p >= params.p_alpha { Verdict::Pass } else { Verdict::Fail },
         max_r,
-        0.01,
+        params.p_alpha,
         Some(lag_p),
-        "max |lag-k| bit correlation (k=1..32); Holm-Bonferroni p_adjusted >= 0.01",
+        "max |lag-k| bit correlation (k=1..32); Holm-Bonferroni p_adjusted",
     ));
 
     let pq_margin = 0.5 * (h_eff_bpb / 8.0) * ((data.len() * 8) as f64);
+    if params.check_pq_margin {
+        let mv = if pq_margin >= 128.0 { Verdict::Pass } else { Verdict::Fail };
+        gates.push(gate(
+            "policy.pq_margin",
+            mv,
+            pq_margin,
+            128.0,
+            None,
+            "0.5 * H_inf_per_bit * key_bits >= 128 (assumes CSPRNG seed provenance)",
+        ));
+    }
 
     Report {
         schema_version: "1".into(),
         input_len: data.len(),
         input_sha256: Some(digest),
+        policy,
         tier,
         min_entropy_bpb: Some(h_eff_bpb),
         pq_margin_bits: Some(pq_margin),
@@ -807,10 +885,14 @@ pub fn audit(data: &[u8]) -> Report {
 }
 
 pub fn audit_diff(a: &[u8], b: &[u8]) -> DiffReport {
+    audit_diff_with_policy(a, b, AuditPolicy::Default)
+}
+
+pub fn audit_diff_with_policy(a: &[u8], b: &[u8], policy: AuditPolicy) -> DiffReport {
     let n = a.len().min(b.len());
     let xor: Vec<u8> = a[..n].iter().zip(&b[..n]).map(|(x, y)| x ^ y).collect();
     let nmi = normalized_mutual_info(&a[..n], &b[..n]);
-    let mut xor_report = audit(&xor);
+    let mut xor_report = audit_with_policy(&xor, policy);
     if n >= 64 {
         let v = if nmi > 0.15 { Verdict::Fail } else { Verdict::Pass };
         xor_report.gates.push(gate("diff.nmi", v, nmi, 0.15, None, "normalized mutual information"));
@@ -961,5 +1043,15 @@ mod tests {
         let c2: Vec<u8> = keystream.iter().zip(&p2).map(|(k, p)| k ^ p).collect();
         let diff = audit_diff(&c1, &c2);
         assert_eq!(diff.xor_report.overall(), Verdict::Fail);
+    }
+    #[test]
+    fn policy_profiles_parse_and_gate() {
+        assert_eq!(AuditPolicy::parse("pqc-key-material").unwrap(), AuditPolicy::PqcKeyMaterial);
+        assert_eq!(AuditPolicy::parse("ml-kem-ciphertext").unwrap(), AuditPolicy::MlKemCiphertext);
+        assert_eq!(AuditPolicy::parse("rf-telemetry-trace").unwrap(), AuditPolicy::RfTelemetryTrace);
+        assert!(AuditPolicy::parse("bogus").is_err());
+        let r = audit_with_policy(&prng(1024), AuditPolicy::PqcKeyMaterial);
+        assert_eq!(r.overall(), Verdict::Pass);
+        assert!(r.gates.iter().any(|g| g.id == "policy.pq_margin"));
     }
 }

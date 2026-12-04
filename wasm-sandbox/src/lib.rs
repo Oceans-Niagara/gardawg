@@ -77,3 +77,20 @@ pub fn audit_base64_json(b64: &str) -> String {
 pub fn audit_diff_bytes_json(a: &[u8], b: &[u8]) -> String {
     serde_json::to_string(&audit::audit_diff(a, b)).unwrap_or_else(|e| format!("{{\"error\":\"{e}\"}}"))
 }
+#[wasm_bindgen]
+pub fn audit_bytes_with_policy_json(data: &[u8], policy: &str) -> String {
+    match audit::AuditPolicy::parse(policy) {
+        Ok(pol) => serde_json::to_string(&audit::audit_with_policy(data, pol))
+            .unwrap_or_else(|e| format!("{{\"error\":\"{e}\"}}")),
+        Err(e) => format!("{{\"error\":\"{e}\"}}"),
+    }
+}
+
+#[wasm_bindgen]
+pub fn audit_diff_bytes_with_policy_json(a: &[u8], b: &[u8], policy: &str) -> String {
+    match audit::AuditPolicy::parse(policy) {
+        Ok(pol) => serde_json::to_string(&audit::audit_diff_with_policy(a, b, pol))
+            .unwrap_or_else(|e| format!("{{\"error\":\"{e}\"}}")),
+        Err(e) => format!("{{\"error\":\"{e}\"}}"),
+    }
+}
