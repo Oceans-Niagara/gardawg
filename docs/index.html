@@ -40,7 +40,8 @@
       <a href="/" style="font-size: 0.9rem; opacity: 0.65; text-decoration: none; color: inherit;">Oceans Niagara, LLC</a>
       <nav>
         <a href="#quickstart">Quickstart</a>
-        <a href="./sandbox.html">Gardawg Sandbox</a>
+        <a href="./sandbox.html">Link Sandbox</a>
+        <a href="https://oceansniagara.com/see-your-data/">Entropy Bench</a>
         <a href="#pricing">Pricing</a>
         <a href="https://github.com/oceans-niagara/gardawg">GitHub</a>
       </nav>
@@ -64,17 +65,18 @@
     </section>
 
     <section>
-      <h1>Static & physical-layer checks for embedded firmware, CI pipelines, and constrained links.</h1>
+      <h1>Static, physical-layer, and entropy checks for embedded firmware, CI pipelines, and constrained links.</h1>
       <p>
         <strong>Catch fragile code, regressions, and transport bottlenecks before they ship.</strong> Gardawg runs fast, repeatable checks locally, in CI, or inside your AI coding tools via MCP &mdash; zero LLM dependency, zero code leaving your machine.
       </p>
       <p>
-        One offline-first Rust binary built for embedded C/C++ and firmware teams: local <code>tree-sitter</code> AST rules (C, C++, Rust, Python, TypeScript, JavaScript), configurable quality gates (<code>gardawg.toml</code>), SARIF reporting, deterministic guardrails for AI coding agents over MCP, a physical-layer link analyzer (LoRa, BLE, congested Wi-Fi, LEO satellite, UART), and a seeded packet-drop and latency proxy for testing retries. CI is free on public repositories; private CI uses an air-gapped, offline-verified Ed25519 license key.
+        One offline-first Rust binary built for embedded C/C++ and firmware teams: local <code>tree-sitter</code> AST rules (C, C++, Rust, Python, TypeScript, JavaScript), configurable quality gates (<code>gardawg.toml</code>), SARIF reporting, deterministic guardrails for AI coding agents over MCP, a physical-layer link analyzer (LoRa, BLE, congested Wi-Fi, LEO satellite, UART), a seeded packet-drop and latency proxy for testing retries, and a clean-room binary entropy &amp; periodicity auditor (<code>gardawg audit</code>: NIST SP 800-90B/22, multi-stride QFT sweep, and XOR nonce-reuse diffs). CI is free on public repositories; private CI uses an air-gapped, offline-verified Ed25519 license key.
       </p>
 
       <div class="actions">
         <a class="btn btn-solid" href="#quickstart">Install &amp; Quickstart</a>
-        <a class="btn" href="./sandbox.html">Try the Gardawg sandbox</a>
+        <a class="btn" href="./sandbox.html">Link sandbox</a>
+        <a class="btn" href="https://oceansniagara.com/see-your-data/">Entropy &amp; PQC triage</a>
         <a class="btn" href="#pricing">Pro &amp; Team Keys</a>
         <a class="btn" href="https://github.com/oceans-niagara/gardawg/releases/latest">Download Binaries</a>
       </div>
@@ -82,7 +84,7 @@
 
     <section id="inside">
       <h2>What&rsquo;s inside</h2>
-      <div class="tier-grid">
+      <div class="tier-grid" style="grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));">
         <div class="tier">
           <div>
             <h3>Code guardrails</h3>
@@ -99,6 +101,12 @@
           <div>
             <h3>Chaos &amp; resilience</h3>
             <p>Seeded, reproducible TCP, UDP, and HTTP impairment proxies show how your code behaves on bad links. Pro adds automated API fault injection with <code>gardawg resilience</code>.</p>
+          </div>
+        </div>
+        <div class="tier">
+          <div>
+            <h3>Entropy &amp; PQC triage</h3>
+            <p>Audit raw keys, nonces, and firmware blobs offline (<code>gardawg audit</code>) for weak PRNGs, periodic leaks, and two-time-pad reuse. Explore payloads visually in the zero-upload <a href="https://oceansniagara.com/see-your-data/">See Your Data</a> bench.</p>
           </div>
         </div>
       </div>
@@ -118,6 +126,7 @@
 cargo install gardawg
 gardawg init
 gardawg check --config gardawg.toml --format sarif
+gardawg audit payload.bin --policy pqc-key-material --format sarif
 gardawg budget --profile lora-sf12 --bytes 64 --hz 10
 gardawg proxy --listen 127.0.0.1:9000 --target 127.0.0.1:9001 --profile ble-1m --seed 42
 gardawg mcp</pre>
@@ -138,6 +147,7 @@ gardawg mcp</pre>
               <li>Unlimited CI on public / open-source repos</li>
               <li>Local AST rules &amp; quality gates</li>
               <li><code>gardawg.toml</code>, SARIF &amp; seeded proxy</li>
+              <li>Clean-room entropy &amp; periodicity audit (<code>gardawg audit</code>)</li>
               <li>Built-in RF &amp; serial profiles</li>
               <li>Gardawg browser sandbox</li>
             </ul>

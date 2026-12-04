@@ -1,8 +1,8 @@
 # Gardawg <img src="docs/assets/dawg.png" alt="Gardawg" height="44" align="absmiddle" />
 
-**Link-aware static analysis, physical-layer airtime budgets, and seeded chaos proxies in one offline-first binary.**
+**Link-aware static analysis, physical-layer airtime budgets, clean-room entropy/periodicity triage, and seeded chaos proxies in one offline-first binary.**
 
-Gardawg is an offline-first Rust CLI and MCP server by [Oceans Niagara, LLC](https://oceansniagara.com), built for embedded C/C++ and firmware teams. It enforces deterministic AST rules and quality gates on your code, checks payloads against real physical-layer limits (LoRa, BLE, Wi-Fi, LEO satellite, UART), and runs seeded chaos/impairment proxies, with zero LLM dependencies inside Gardawg and zero code leaving your machine. It also gives AI coding agents deterministic guardrails over MCP. AST rules cover C, C++, Rust, Python, TypeScript, and JavaScript. CI is free on public/open-source repositories; private CI uses an offline-verified Ed25519 license key.
+Gardawg is an offline-first Rust CLI and MCP server by [Oceans Niagara, LLC](https://oceansniagara.com), built for embedded C/C++ and firmware teams. It enforces deterministic AST rules and quality gates on your code, checks payloads against real physical-layer limits (LoRa, BLE, Wi-Fi, LEO satellite, UART), runs seeded chaos/impairment proxies, and audits raw keys, nonces, and binary captures for weak PRNGs, periodic leaks, and nonce reuse (`gardawg audit` + NIST SP 800-90B/22 + QFT stride sweeps), with zero LLM dependencies inside Gardawg and zero code leaving your machine. It also gives AI coding agents deterministic guardrails over MCP. AST rules cover C, C++, Rust, Python, TypeScript, and JavaScript. CI is free on public/open-source repositories; private CI uses an offline-verified Ed25519 license key.
 
 - **Website, WASM sandbox & licensing:** https://oceans-niagara.github.io/gardawg/
 - **Interactive link sandbox:** https://oceans-niagara.github.io/gardawg/sandbox.html
@@ -16,7 +16,7 @@ Gardawg is an offline-first Rust CLI and MCP server by [Oceans Niagara, LLC](htt
 * **`GR004`-`GR005` Swallowed errors & stubs:** empty `catch`/`except: pass`, ignored C returns, non-atomic state writes, `todo!()`, `NotImplementedError`, and placeholder comments.
 * **`GR006`-`GR007` Security & panics:** hardcoded secrets (`sk_live_`, `AKIA`, `ghp_`, private keys), `eval`/`exec`/`shell=True`/`strcpy`, and non-test Rust `.unwrap()`.
 * **Link budgets & AST rules:** `budget` computes the Shannon ceiling, MTU fragmentation, airtime, and BER loss; `--link` adds loop-send batching, framing, and timeout checks.
-* **Entropy, periodicity & nonce reuse (udit):** clean-room NIST SP 800-90B/22 triage, QFT multi-stride sweep, lag-k autocorrelation, and XOR-collapse --diff (gardawg audit --format sarif).
+* **Entropy, periodicity & nonce reuse (`audit`):** clean-room NIST SP 800-90B/22 triage, QFT multi-stride sweep, lag-k autocorrelation, and XOR-collapse `--diff` (`gardawg audit --format sarif`).
 * **Chaos, verify & SARIF:** seeded TCP/UDP/HTTP impairment proxies, `gardawg verify`, and OASIS SARIF 2.1.0 output (`--format sarif`).
 
 `init` detects your stack and generates `gardawg.toml`, `AGENTS.md`, `.mcp.json`, and `opencode.json`. Re-sync them after editing `gardawg.toml` with `gardawg sync`.
