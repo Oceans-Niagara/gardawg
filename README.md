@@ -123,6 +123,8 @@ gardawg audit capture.bin --format sarif --output audit.sarif
 
 **What a verdict means:** this is statistical triage, not certification or entropy-source validation. A Pass means nothing was detected at that sample size; it cannot prove a seed is secure, because strong-generator output from a weak seed looks random. On CSPRNG output the false-fail rate measured about 1% from 64 B to 125 KB (1,000-2,000 trials per tier), and constant, repeating, biased, counter, and LCG inputs all Fail.
 
+**Large inputs:** the two FFT-based checks (the SP 800-22 DFT gate and the 1D peak-bin check inside the stride sweep) analyze the leading power-of-two block of bits, capped at 2^18 bits (32 KB) and 2^16 bits (8 KB) respectively. The other gates read the full input, apart from trailing partial blocks. Whenever an FFT window is shorter than the input, the gate note in the report states how many bits were analyzed.
+
 ### Detection Power (Measured)
 
 Empirical fail rates across sample sizes (`cargo test --release -p gardawg-core --test calibration detection_power_table -- --ignored --nocapture`):

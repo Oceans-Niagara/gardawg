@@ -230,6 +230,17 @@ fn bit_at(data: &[u8], idx: usize) -> u8 {
     (data[idx >> 3] >> (7 - (idx & 7))) & 1
 }
 
+/// Max leading bits analyzed by the SP 800-22 DFT gate.
+const DFT_MAX_BITS: usize = 1 << 18;
+/// Max leading bits analyzed by the 1D Fisher peak-bin check in the stride sweep.
+const FISHER_MAX_BITS: usize = 1 << 16;
+
+/// Leading bits an FFT-based gate analyzes: largest power of two <= n_bits, capped at `cap`.
+fn fft_window_bits(n_bits: usize, cap: usize) -> usize {
+    if n_bits == 0 { return 0; }
+    (1usize << (usize::BITS - 1 - n_bits.leading_zeros())).min(cap)
+}
+
 fn erfc(x: f64) -> f64 {
     let z = x.abs();
     let t = 1.0 / (1.0 + 0.5 * z);
@@ -520,7 +531,7 @@ pub fn longest_run_p(data: &[u8]) -> f64 {
 pub fn dft_p(data: &[u8]) -> f64 {
     let n_bits = data.len() * 8;
     if n_bits < 128 { return 0.0; }
-    let pow2 = (1usize << (usize::BITS - 1 - n_bits.leading_zeros())).min(1 << 18);
+    let pow2 = fft_window_bits(n_bits, DFT_MAX_BITS);
     let mut buf: Vec<(f64, f64)> = (0..pow2)
         .map(|i| (if bit_at(data, i) == 1 { 1.0 } else { -1.0 }, 0.0))
         .collect();
@@ -612,7 +623,7 @@ pub fn spectral_peak_sweep(data: &[u8]) -> SweepSummary {
 
     // Also include 1D FFT Fisher's g peak-bin check (size-dependent bound ln(K/alpha)).
     if n_bits >= 256 {
-        let pow2 = (1usize << (usize::BITS - 1 - n_bits.leading_zeros())).min(1 << 16);
+        let pow2 = fft_window_bits(n_bits, FISHER_MAX_BITS);
         let mut buf: Vec<(f64, f64)> = (0..pow2)
             .map(|i| (if bit_at(data, i) == 1 { 1.0 } else { -1.0 }, 0.0))
             .collect();
@@ -873,17 +884,30 @@ pub fn audit_with_policy(data: &[u8], policy: AuditPolicy) -> Report {
     push_p(&mut gates, "nist22.runs", p_runs, sp22_adj[2], "runs test p-value");
     push_p(&mut gates, "nist22.longest_run", p_lrun, sp22_adj[3], "longest run of ones p-value");
     if has_dft {
-        push_p(&mut gates, "nist22.dft", sp22_raw[4], sp22_adj[4], "spectral DFT p-value");
+        let dft_win = fft_window_bits(data.len() * 8, DFT_MAX_BITS);
+        let dft_note = if dft_win < data.len() * 8 {
+            format!("spectral DFT p-value (analyzes leading {} of {} bits)", dft_win, data.len() * 8)
+        } else {
+            "spectral DFT p-value".to_string()
+        };
+        push_p(&mut gates, "nist22.dft", sp22_raw[4], sp22_adj[4], &dft_note);
     }
 
     // 4. QFT Multi-Stride Periodicity Sweep & Lag-k Autocorrelation
+    let n_bits_all = data.len() * 8;
+    let fisher_win = fft_window_bits(n_bits_all, FISHER_MAX_BITS);
+    let stride_note = if n_bits_all >= 256 && fisher_win < n_bits_all {
+        format!("worst-stride peak SNR (dB); Holm-Bonferroni p_adjusted (1D FFT peak-bin check analyzes leading {} of {} bits)", fisher_win, n_bits_all)
+    } else {
+        "worst-stride peak SNR (dB); Holm-Bonferroni p_adjusted".to_string()
+    };
     gates.push(gate(
         "qft.stride_sweep",
         if sweep_adj >= params.p_alpha { Verdict::Pass } else { Verdict::Fail },
         sweep.peak_snr_db,
         params.p_alpha,
         Some(sweep_adj),
-        "worst-stride peak SNR (dB); Holm-Bonferroni p_adjusted",
+        &stride_note,
     ));
 
     gates.push(gate(
@@ -1140,5 +1164,19 @@ mod stride_exact_tests {
                 assert_eq!(stride_col_sums(&data, w, rows), naive(&data, w, rows), "len={} w={}", len, w);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+
+    #[test]
+    fn fft_window_caps() {
+        assert_eq!(fft_window_bits(0, DFT_MAX_BITS), 0);
+        assert_eq!(fft_window_bits(8000, DFT_MAX_BITS), 4096);
+        assert_eq!(fft_window_bits(1 << 18, DFT_MAX_BITS), 1 << 18);
+        assert_eq!(fft_window_bits(1 << 30, DFT_MAX_BITS), 1 << 18);
+        assert_eq!(fft_window_bits(1 << 30, FISHER_MAX_BITS), 1 << 16);
     }
 }
