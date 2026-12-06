@@ -557,6 +557,23 @@ fn prime_factors_of(mut n: usize) -> Vec<usize> {
     out
 }
 
+/// Per-column sum of +1/-1 bit values when `data` is folded into rows of `w` bits.
+/// Requires `w % 8 == 0`, so every row starts on a byte boundary (bit order matches `bit_at`).
+fn stride_col_sums(data: &[u8], w: usize, rows: usize) -> Vec<i64> {
+    debug_assert!(w % 8 == 0);
+    let wb = w / 8;
+    let mut ones = vec![0u32; w];
+    for r in 0..rows {
+        let row = &data[r * wb..(r + 1) * wb];
+        for (j, &byte) in row.iter().enumerate() {
+            let base = j * 8;
+            for b in 0..8usize {
+                ones[base + b] += ((byte >> (7 - b)) & 1) as u32;
+            }
+        }
+    }
+    ones.iter().map(|&o| 2 * (o as i64) - (rows as i64)).collect()
+}
 /// Multi-stride bit-folding + 1D FFT peak-bin sweep with Holm-Bonferroni correction.
 pub fn spectral_peak_sweep(data: &[u8]) -> SweepSummary {
     let n_bits = data.len() * 8;
@@ -580,11 +597,8 @@ pub fn spectral_peak_sweep(data: &[u8]) -> SweepSummary {
         let rf = rows as f64;
         let mut q = 0.0;
         let mut max_col = 0.0f64;
-        for c in 0..w {
-            let mut sum = 0i64;
-            for r in 0..rows {
-                sum += if bit_at(data, r * w + c) == 1 { 1 } else { -1 };
-            }
+        let sums = stride_col_sums(data, w, rows);
+        for &sum in &sums {
             let z2 = ((sum as f64) * (sum as f64)) / rf;
             q += z2;
             if z2 > max_col { max_col = z2; }
@@ -1098,6 +1112,32 @@ mod lag_exact_tests {
                 .collect();
             for k in 1..=32usize.min(len * 8 / 4) {
                 assert_eq!(lag_disagreements(&data, k), naive(&data, k), "len={} k={}", len, k);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod stride_exact_tests {
+    use super::*;
+
+    fn naive(data: &[u8], w: usize, rows: usize) -> Vec<i64> {
+        (0..w)
+            .map(|c| (0..rows).map(|r| if bit_at(data, r * w + c) == 1 { 1i64 } else { -1 }).sum())
+            .collect()
+    }
+
+    #[test]
+    fn stride_col_sums_matches_naive() {
+        let mut x: u64 = 0x2545F4914F6CDD1D;
+        for len in [64usize, 100, 257, 1000, 4096] {
+            let data: Vec<u8> = (0..len)
+                .map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; (x >> 24) as u8 })
+                .collect();
+            for w in [8usize, 16, 24, 32, 56, 64, 128, 256, 1024] {
+                let rows = data.len() * 8 / w;
+                if rows == 0 { continue; }
+                assert_eq!(stride_col_sums(&data, w, rows), naive(&data, w, rows), "len={} w={}", len, w);
             }
         }
     }
