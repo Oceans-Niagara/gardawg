@@ -2,9 +2,18 @@
 
 **Link-aware static analysis, physical-layer airtime budgets, clean-room entropy/periodicity triage, and seeded chaos proxies in one offline-first binary.**
 
-Gardawg is an offline-first Rust CLI and MCP server by [Oceans Niagara, LLC](https://oceansniagara.com), built for embedded C/C++ and firmware teams. It enforces deterministic AST rules and quality gates on your code, checks payloads against real physical-layer limits (LoRa, BLE, Wi-Fi, LEO satellite, UART), runs seeded chaos/impairment proxies, and audits raw keys, nonces, and binary captures for weak PRNGs, periodic leaks, and nonce reuse (`gardawg audit` + NIST SP 800-90B/22 + QFT stride sweeps), with zero LLM dependencies inside Gardawg and zero code leaving your machine. It also gives AI coding agents deterministic guardrails over MCP. AST rules cover C, C++, Rust, Python, TypeScript, and JavaScript. CI is free on public/open-source repositories; private CI uses an offline-verified Ed25519 license key.
+[![crates.io](https://img.shields.io/crates/v/gardawg.svg)](https://crates.io/crates/gardawg) [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://www.apache.org/licenses/LICENSE-2.0)
 
-- **Website, WASM sandbox & licensing:** https://oceans-niagara.github.io/gardawg/
+Gardawg is an offline-first Rust CLI and MCP server by [Oceans Niagara, LLC](https://oceansniagara.com) for embedded C/C++ and firmware teams. It runs deterministic checks with zero LLM dependencies and zero code leaving your machine:
+
+- **Static analysis:** AST rules and quality gates for C, C++, Rust, Python, TypeScript, and JavaScript.
+- **Link assurance:** payload checks against physical-layer limits (LoRa, BLE, Wi-Fi, LEO satellite, UART) and seeded chaos/impairment proxies.
+- **Payload audit:** entropy, periodicity, and nonce-reuse triage for keys and captures (`gardawg audit`).
+- **Agent guardrails:** the same checks over MCP for AI coding agents.
+
+CI is free on public repositories; private CI uses an offline-verified Ed25519 license key.
+
+- **Website & licensing:** https://oceansniagara.com/gardawg
 - **Interactive link sandbox:** https://oceans-niagara.github.io/gardawg/sandbox.html
 - **Entropy & PQC triage bench:** https://oceansniagara.com/see-your-data/
 
@@ -37,7 +46,7 @@ Gardawg is an offline-first Rust CLI and MCP server by [Oceans Niagara, LLC](htt
 
 ### Option 1: Global `PATH` Install (Recommended for Multiple Repos)
 
-Run `gardawg install` (alias `install-path`) to copy the binary + adjacent `gardawg.lic` into `%LOCALAPPDATA%\Programs\gardawg` (Windows) or `~/.local/bin` (macOS/Linux) and add it to your user `PATH`  -  or move `gardawg.exe` + `gardawg.lic` there manually:
+Run `gardawg install` (alias `install-path`) to copy the binary + adjacent `gardawg.lic` into `%LOCALAPPDATA%\Programs\gardawg` (Windows) or `~/.local/bin` (macOS/Linux) and add it to your user `PATH` - or move `gardawg.exe` + `gardawg.lic` there manually:
 
 ```powershell
 # Windows (PowerShell)
@@ -68,7 +77,7 @@ gardawg init --link
 ## Build from Source & Core Commands
 
 ```bash
-cargo install --git https://github.com/Oceans-Niagara/gardawg
+cargo install gardawg
 
 gardawg check --format sarif
 gardawg audit payload.bin --policy pqc-key-material --format sarif
@@ -82,7 +91,7 @@ gardawg mcp
 
 | | Free (Apache-2.0) | Pro / Team / Enterprise |
 |---|---|---|
-| Core CLI: `check`, `budget`, `proxy`, `verify`, `fix`, `mcp`, `init`, `install` | Yes | Yes |
+| Core CLI: `check`, `audit`, `budget`, `proxy`, `verify`, `fix`, `mcp`, `init`, `install` | Yes | Yes |
 | Built-in RF/serial profiles, standard SARIF | Yes | Yes |
 | CI on public / open-source repos | Unlimited | Unlimited |
 | CI on private repos | No | Team and Enterprise (Pro is local workstations only) |
@@ -98,11 +107,37 @@ Pro binaries are named `gardawg-pro-*` (headless) and `gardawg-pro-gui-*` (deskt
 # Fault-injection suite (requires schemathesis on PATH, or [resilience] keploy_cmd)
 gardawg resilience --openapi openapi.yaml
 ```
+## Entropy & Payload Audit
+
+`gardawg audit` triages raw keys, nonces, firmware captures, and telemetry dumps for weak PRNGs, periodic leaks, and reused nonces. It runs fully offline, and the same engine powers the [in-browser bench](https://oceansniagara.com/see-your-data/). Input can be a file, `--hex`, `--base64`, or `--stdin`.
+
+```bash
+gardawg audit session-key.bin --policy pqc-key-material --format text
+gardawg audit ct1.bin --diff ct2.bin            # XOR-collapse: reused nonce / two-time pad
+gardawg audit capture.bin --format sarif --output audit.sarif
+```
+
+- **Gates:** size-tiered (under 64 B, 64 B-1 KB, 1-125 KB, 125 KB and up): NIST SP 800-90B min-entropy (MCV, plus collision at large sizes), the SP 800-22 battery (monobit, block frequency, runs, longest run, DFT), a multi-stride periodicity sweep, and lag-1..32 autocorrelation. All p-values are Holm-Bonferroni corrected as one family.
+- **Policies:** `default`, `pqc-key-material`, `csprng-stream`, `ml-kem-ciphertext`, `rf-telemetry-trace`.
+- **Exit code:** 1 on Fail; add `--fail-on-inconclusive` to also gate inputs too small for a verdict (under 64 B).
+
+**What a verdict means:** this is statistical triage, not certification or entropy-source validation. A Pass means nothing was detected at that sample size; it cannot prove a seed is secure, because strong-generator output from a weak seed looks random. On CSPRNG output the false-fail rate measured about 1% from 64 B to 125 KB (1,000-2,000 trials per tier), and constant, repeating, biased, counter, and LCG inputs all Fail.
+
+### In CI (GitHub Action)
+
+The [Gardawg Audit action](https://github.com/Oceans-Niagara/gardawg-action) runs `gardawg audit` on a file in CI. It verifies a pinned checksum, uploads SARIF to code scanning, and fails the job on a Fail verdict. The file never leaves the runner.
+
+```yaml
+- uses: Oceans-Niagara/gardawg-action@v1
+  with:
+    path: captures/session-key.bin
+    policy: pqc-key-material
+```
 ## AI Agents (MCP) & Local Models
 
-Gardawg itself is 100% offline  -  your host coding CLI (OpenCode, Claude Code, Cursor, Windsurf, etc.) chooses which LLM runs.
+Gardawg itself is 100% offline - your host coding CLI (OpenCode, Claude Code, Cursor, Windsurf, etc.) chooses which LLM runs.
 
-* **Primary Workflow  -  Agentic MCP Guardrails (`AGENTS.md` + `.mcp.json` / `opencode.json`):** `gardawg init` wires Gardawg's stdio MCP server into your project and writes a 3-step `AGENTS.md` contract (`evaluate_payload` -> `gardawg_check` -> `verify_runtime`). Pair it with OpenCode's built-in models or any tool-capable coding model so your agent checks link budgets before designing frames, fixes AST findings after every edit, and smoke-tests through the impairment proxy automatically.
+* **Primary Workflow - Agentic MCP Guardrails (`AGENTS.md` + `.mcp.json` / `opencode.json`):** `gardawg init` wires Gardawg's stdio MCP server into your project and writes a 3-step `AGENTS.md` contract (`evaluate_payload` -> `gardawg_check` -> `verify_runtime`). Pair it with OpenCode's built-in models or any tool-capable coding model so your agent checks link budgets before designing frames, fixes AST findings after every edit, and smoke-tests through the impairment proxy automatically.
 * **100% Local Ollama in `opencode.json`:** `gardawg init` includes a commented Ollama `"provider"` template (`http://127.0.0.1:11434/v1` with `"tool_call": true`) in `opencode.json` so you can uncomment it with any tool-capable `ollama list` tag.
 * **Lightweight CLI Repair Helper (`gardawg fix`):** for localized single-file fixes (such as adding missing `timeout=` arguments or moving hardcoded secrets to `os.environ`) using small local Ollama models (1.5B-3B) without full agentic overhead:
 
@@ -151,7 +186,7 @@ List physical-layer RF/serial link profiles (`lora-sf12`, `ble-1m`, `wifi-24g-co
 - `diff_path` / `diff_hex` / `diff_base64` *(string, optional)*: Second payload for XOR-collapse/NMI diff.
 - `policy` *(string, optional, default `"default"`)*: Threshold profile (`default`, `pqc-key-material`, `csprng-stream`, `ml-kem-ciphertext`, `rf-telemetry-trace`).
 
-See [BENCHMARKS.md](BENCHMARKS.md) for latency measurements (`45 ms` median `check`) and a 46-run controlled agent evaluation (`0/5` -> `5/5` bilateral CRC-16/CCITT-FALSE and binary framing on constrained UART/LoRa tasks).
+See [BENCHMARKS.md](BENCHMARKS.md) for latency measurements (`45 ms` median `check`) and an early 46-run pilot agent evaluation (small samples) (`0/5` -> `5/5` bilateral CRC-16/CCITT-FALSE and binary framing on constrained UART/LoRa tasks).
 
 ### Licensing & Commercial Editions
 
@@ -159,7 +194,7 @@ Gardawg is open-core. The core CLI and engine in this repository are licensed un
 
 Commercial editions (**Pro**, **Team**, and **Enterprise**) unlock additional local and CI capabilities using **offline Ed25519-signed license keys (`LG1...`)** verified locally with zero network calls:
 
-* **Free (Apache-2.0):** Core CLI, AST rules, quality gates, SARIF output, built-in link profiles, seeded proxy/chaos/verify, `gardawg fix --model ollama/<tag>`, stdio MCP server, and browser sandbox.
+* **Free (Apache-2.0):** Core CLI, AST rules, quality gates, `gardawg audit` entropy/periodicity triage, SARIF output, built-in link profiles, seeded proxy/chaos/verify, `gardawg fix --model ollama/<tag>`, stdio MCP server, and browser sandbox.
 * **Pro (Local Workstations):** Adds `gardawg resilience`, custom `profiles.toml`, local `--baseline` ratchet, and `gardawg-pro-gui` desktop dashboard with CSV/JSON export (`ci_allowed: false`).
 * **Team (Up to 6 Seats + CI):** Adds CI/CD runner authorization (`ci_allowed: true`), `gardawg sync --check` config drift gate, `[agents].custom_rules` enforcement, and offline 90-day contributor cap (`<= 6` non-bot committers via `git shortlog`).
 * **Enterprise (Unlimited Seats & CI):** Adds unlimited developers & CI runners (`max_seats: null`), multi-profile matrix sweeps (`gardawg check --profile-matrix ble-1m,wifi-24g-congested,lora-sf12`), and organization-stamped SARIF audit headers (`Licensed to <Org> - Enterprise`).
