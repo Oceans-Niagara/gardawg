@@ -123,6 +123,21 @@ gardawg audit capture.bin --format sarif --output audit.sarif
 
 **What a verdict means:** this is statistical triage, not certification or entropy-source validation. A Pass means nothing was detected at that sample size; it cannot prove a seed is secure, because strong-generator output from a weak seed looks random. On CSPRNG output the false-fail rate measured about 1% from 64 B to 125 KB (1,000-2,000 trials per tier), and constant, repeating, biased, counter, and LCG inputs all Fail.
 
+### Detection Power (Measured)
+
+Empirical fail rates across sample sizes (`cargo test --release -p gardawg-core --test calibration detection_power_table -- --ignored --nocapture`):
+
+| Input / Weakness | 64 B | 256 B | 1 KB | 4 KB | 16 KB | 125 KB | Primary Gate(s) |
+|---|---|---|---|---|---|---|---|
+| **CSPRNG (`ChaCha20Rng`, false-fail)** | 0.8% | - | 0.4% | - | 1.3% | 1.0% | Holm-Bonferroni family (`p_alpha = 0.01`) |
+| **51%-biased bitstream (`P(1) = 0.51`)** | - | - | 9.5% | 61.0% | 100% | 100% | `nist22.monobit`, `nist22.runs`, `qft.stride_sweep` |
+| **55%-biased bitstream (`P(1) = 0.55`)** | - | 90.0% | 100% | 100% | - | - | `nist22.monobit`, `nist22.runs`, `qft.stride_sweep` |
+| **7-bit LFSR (period = 127 bits)** | 0.0% | 100% | 100% | 100% | - | - | `nist22.dft`, `qft.stride_sweep` |
+| **11-bit LFSR (period = 2,047 bits)** | - | 100% | 100% | 100% | 100% | - | `nist22.dft`, `qft.stride_sweep` (`>= 16 KB`) |
+| **5% partial nonce reuse (`--diff`, ASCII)** | - | - | 17.0% | 85.0% | - | - | `nist22.block_freq`, `qft.stride_sweep` |
+| **10% partial nonce reuse (`--diff`, ASCII)** | - | - | 84.0% | 100% | - | - | `nist22.block_freq`, `qft.stride_sweep`, `nist22.monobit` |
+| **25%+ partial nonce reuse (`--diff`, ASCII)** | - | - | 100% | 100% | - | - | `nist22.block_freq`, `nist22.monobit`, `serial.lag_autocorr`, `qft.stride_sweep` |
+
 ### In CI (GitHub Action)
 
 The [Gardawg Audit action](https://github.com/Oceans-Niagara/gardawg-action) runs `gardawg audit` on a file in CI. It verifies a pinned checksum, uploads SARIF to code scanning, and fails the job on a Fail verdict. The file never leaves the runner.
