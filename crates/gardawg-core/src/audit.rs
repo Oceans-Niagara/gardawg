@@ -642,6 +642,29 @@ pub fn spectral_peak_sweep(data: &[u8]) -> SweepSummary {
     }
 }
 
+/// Count positions i in 0..(n-k) where bit i differs from bit i+k (MSB-first, same order as `bit_at`).
+fn lag_disagreements(data: &[u8], k: usize) -> usize {
+    let n = data.len() * 8;
+    let m = n - k;
+    let full = m / 8;
+    let q = k >> 3;
+    let s = (k & 7) as u32;
+    let mut diff = 0usize;
+    for j in 0..full {
+        let a = data[j];
+        let b = if s == 0 {
+            data[j + q]
+        } else {
+            (data[j + q] << s) | (data[j + q + 1] >> (8 - s))
+        };
+        diff += (a ^ b).count_ones() as usize;
+    }
+    for i in (full * 8)..m {
+        if bit_at(data, i) != bit_at(data, i + k) { diff += 1; }
+    }
+    diff
+}
+
 /// Lag-k bit autocorrelation (k = 1..=32) with Holm-Bonferroni correction.
 pub fn lag_autocorr_sweep(data: &[u8]) -> (usize, f64, f64) {
     let n = data.len() * 8;
@@ -653,12 +676,7 @@ pub fn lag_autocorr_sweep(data: &[u8]) -> (usize, f64, f64) {
 
     for k in 1..=max_lag {
         let m = n - k;
-        let mut dot = 0i64;
-        for i in 0..m {
-            let a = if bit_at(data, i) == 1 { 1i64 } else { -1 };
-            let b = if bit_at(data, i + k) == 1 { 1i64 } else { -1 };
-            dot += a * b;
-        }
+        let dot = (m as i64) - 2 * (lag_disagreements(data, k) as i64);
         let r = (dot as f64) / (m as f64);
         let z = r.abs() * (m as f64).sqrt();
         let p = erfc(z / SQRT_2);
@@ -1059,5 +1077,28 @@ mod tests {
         let r = audit_with_policy(&prng(1024), AuditPolicy::PqcKeyMaterial);
         assert_eq!(r.overall(), Verdict::Pass);
         assert!(r.gates.iter().any(|g| g.id == "policy.pq_margin"));
+    }
+}
+
+#[cfg(test)]
+mod lag_exact_tests {
+    use super::*;
+
+    fn naive(data: &[u8], k: usize) -> usize {
+        let m = data.len() * 8 - k;
+        (0..m).filter(|&i| bit_at(data, i) != bit_at(data, i + k)).count()
+    }
+
+    #[test]
+    fn lag_disagreements_matches_naive() {
+        let mut x: u64 = 0x9E3779B97F4A7C15;
+        for len in [16usize, 17, 33, 64, 100, 129] {
+            let data: Vec<u8> = (0..len)
+                .map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; (x >> 24) as u8 })
+                .collect();
+            for k in 1..=32usize.min(len * 8 / 4) {
+                assert_eq!(lag_disagreements(&data, k), naive(&data, k), "len={} k={}", len, k);
+            }
+        }
     }
 }
