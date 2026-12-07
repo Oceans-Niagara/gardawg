@@ -1,4 +1,4 @@
-use crate::physics::{evaluate_payload, LinkProfile};
+﻿use crate::physics::{evaluate_payload, LinkProfile};
 use crate::sarif::{Finding, Severity};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use ignore::WalkBuilder;
@@ -1740,13 +1740,24 @@ fn is_non_network_sink_call(callee: &str, text: &str, ctx: &WalkContext) -> bool
     {
         return true;
     }
-    if let Some(recv) = callee.split('.').next() {
-        let recv_trimmed = recv.trim();
-        if ctx.local_sink_vars.contains(recv_trimmed) {
+    let parts: Vec<&str> = callee.split('.').map(|s| s.trim()).collect();
+    if parts.len() >= 2 {
+        let leaf_recv = parts[parts.len() - 2];
+        if ctx.local_sink_vars.contains(leaf_recv) {
             return true;
         }
-        let rlow = recv_trimmed.to_ascii_lowercase();
-        if rlow == "f" || rlow == "fp" || rlow == "file" || rlow == "out_file" || rlow == "log_file" || rlow == "buf" {
+        let rlow = leaf_recv.to_ascii_lowercase();
+        if rlow == "f"
+            || rlow == "fp"
+            || rlow == "file"
+            || rlow == "out_file"
+            || rlow == "log_file"
+            || rlow == "buf"
+            || rlow == "buf_writer"
+            || rlow == "writer"
+            || rlow == "tx"
+            || rlow.ends_with("_tx")
+        {
             return true;
         }
     }
@@ -2164,15 +2175,19 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::sync::mpsc;
 
-pub fn pump(tx: mpsc::Sender<Vec<u8>>, path: &str) -> std::io::Result<()> {
-    let f = File::create(path)?;
-    let mut writer = BufWriter::new(f);
-    for i in 0..10 {
-        let _ = tx.send(vec![i as u8]);
-        writer.write_all(&[i as u8])?;
+pub struct Worker {
+    journal_tx: mpsc::Sender<Vec<u8>>,
+}
+
+impl Worker {
+    pub fn pump(&self, writer: &mut BufWriter<File>) -> std::io::Result<()> {
+        for i in 0..10 {
+            let _ = self.journal_tx.send(vec![i as u8]);
+            writer.write_all(&[i as u8])?;
+        }
+        let _ = std::fs::remove_file("/tmp/old.tmp");
+        Ok(())
     }
-    let _ = std::fs::remove_file("/tmp/old.tmp");
-    Ok(())
 }
 "#;
         let lora = get_profile("lora-sf12").unwrap();
