@@ -1,13 +1,68 @@
-﻿use crate::physics::{evaluate_payload, LinkProfile};
+use crate::physics::{evaluate_payload, LinkProfile};
 use crate::sarif::{Finding, Severity};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use ignore::WalkBuilder;
-use std::collections::{HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use tree_sitter::{Node, Parser};
 
-pub const TOTAL_RULES_COUNT: usize = 30;
+#[derive(Debug, Clone, Copy, serde::Serialize)]
+pub struct RuleInfo {
+    pub id: &'static str,
+    pub category: &'static str,
+    pub languages: &'static str,
+    pub summary: &'static str,
+}
+
+pub const RULE_CATALOG: &[RuleInfo] = &[
+    RuleInfo { id: "GR000-SYNTAX-ERROR", category: "Syntax", languages: "py,rs,c,cpp,ts,js", summary: "Parse/syntax errors and stray Markdown code fences" },
+    RuleInfo { id: "GR001-FLOAT-MONEY-PY", category: "Correctness", languages: "py", summary: "Python float used on money/quantity identifiers" },
+    RuleInfo { id: "GR001-FLOAT-MONEY-RUST", category: "Correctness", languages: "rs", summary: "Rust f32/f64 used on money/quantity identifiers" },
+    RuleInfo { id: "GR001-FLOAT-MONEY-TS", category: "Correctness", languages: "ts", summary: "TypeScript number used on money/quantity identifiers" },
+    RuleInfo { id: "GR001-FLOAT-MONEY-JS", category: "Correctness", languages: "js", summary: "JavaScript float/literal used on money/quantity identifiers" },
+    RuleInfo { id: "GR002-MISSING-TIMEOUT-PY", category: "Reliability", languages: "py", summary: "Python requests/urllib calls without explicit timeout" },
+    RuleInfo { id: "GR002-MISSING-TIMEOUT-HTTPX", category: "Reliability", languages: "py", summary: "Python httpx calls without explicit timeout" },
+    RuleInfo { id: "GR002-MISSING-TIMEOUT-PY-SOCKET", category: "Reliability", languages: "py", summary: "Python socket.socket() without settimeout()" },
+    RuleInfo { id: "GR002-MISSING-TIMEOUT-PY-HTTPSERVER", category: "Reliability", languages: "py", summary: "Python HTTPServer without timeout" },
+    RuleInfo { id: "GR002-MISSING-TIMEOUT-RUST", category: "Reliability", languages: "rs", summary: "Rust reqwest client calls without timeout" },
+    RuleInfo { id: "GR002-MISSING-TIMEOUT-CPP", category: "Reliability", languages: "c,cpp", summary: "C/C++ recv/recvfrom/connect without socket or poll/select timeout" },
+    RuleInfo { id: "GR002-MISSING-TIMEOUT-TS", category: "Reliability", languages: "ts", summary: "TypeScript fetch/axios calls without timeout/AbortSignal" },
+    RuleInfo { id: "GR002-MISSING-TIMEOUT-JS", category: "Reliability", languages: "js", summary: "JavaScript fetch/axios calls without timeout/AbortSignal" },
+    RuleInfo { id: "GR003-IDEMPOTENCY", category: "Reliability", languages: "py,ts,js", summary: "Mutating HTTP POST calls missing idempotency key headers" },
+    RuleInfo { id: "GR004-SWALLOWED-ERR", category: "Error Handling", languages: "py,rs,c,cpp,ts,js", summary: "Empty catch/except blocks and swallowed error handlers" },
+    RuleInfo { id: "GR004-NON-ATOMIC-WRITE", category: "Durability", languages: "py", summary: "State/JSON file writes without atomic temporary-file replace" },
+    RuleInfo { id: "GR004-IGNORED-RETURN-CPP", category: "Error Handling", languages: "c,cpp", summary: "Ignored return codes on critical C/C++ I/O and system calls" },
+    RuleInfo { id: "GR004-EMPTY-ERROR-BRANCH-CPP", category: "Error Handling", languages: "c,cpp", summary: "Empty C/C++ if/else branch leaving error/control path silent" },
+    RuleInfo { id: "GR004-RESOURCE-LEAK-CPP", category: "Resource Safety", languages: "c,cpp", summary: "Intra-function fopen/open/socket/accept handle leaked or unclosed on early return" },
+    RuleInfo { id: "GR005-STUB", category: "Completeness", languages: "py,rs,ts,js", summary: "todo!(), unimplemented!(), and NotImplementedError stubs" },
+    RuleInfo { id: "GR005-AI-COMMENT-PLACEHOLDER", category: "Completeness", languages: "all", summary: "PLACEHOLDER comments left in source" },
+    RuleInfo { id: "GR005-AI-COMMENT-TODO", category: "Completeness", languages: "all", summary: "TODO/FIXME comments (pedantic mode)" },
+    RuleInfo { id: "GR005-STUB-BODY-CPP", category: "Completeness", languages: "c,cpp", summary: "Empty C/C++ function bodies or stub returns marked TODO/FIXME/STUB" },
+    RuleInfo { id: "GR006-HARDCODED-SECRET", category: "Security & Memory Safety", languages: "all", summary: "Hardcoded API tokens, cloud keys, and PEM private keys" },
+    RuleInfo { id: "GR006-UNSAFE-CALL", category: "Security & Memory Safety", languages: "py", summary: "Python eval/exec/subprocess shell=True" },
+    RuleInfo { id: "GR006-UNSAFE-EVAL", category: "Security & Memory Safety", languages: "ts,js", summary: "Dynamic eval() execution" },
+    RuleInfo { id: "GR006-UNSAFE-C-CALL", category: "Security & Memory Safety", languages: "c,cpp", summary: "Unbounded C calls (strcpy, strcat, sprintf, gets, system, popen)" },
+    RuleInfo { id: "GR006-UNCHECKED-MEMCPY-CPP", category: "Security & Memory Safety", languages: "c,cpp", summary: "memcpy/memmove without sizeof(dst) or visible bounds check" },
+    RuleInfo { id: "GR007-PANIC-UNWRAP-RUST", category: "Reliability", languages: "rs", summary: "Production Rust .unwrap() / .expect() calls" },
+    RuleInfo { id: "GR007-ASSERT-IN-PROD-CPP", category: "Reliability", languages: "c,cpp", summary: "assert() in non-test C/C++ code" },
+    RuleInfo { id: "GR007-UNCHECKED-ALLOC-CPP", category: "Memory Safety", languages: "c,cpp", summary: "malloc/calloc/realloc without visible NULL check" },
+    RuleInfo { id: "JSON_IN_LOOP", category: "Link Assurance", languages: "py,rs,c,cpp,ts,js", summary: "Text/JSON serialization inside a transmit loop" },
+    RuleInfo { id: "UNFRAMED_LOSSY_PAYLOAD", category: "Link Assurance", languages: "py,rs,ts,js", summary: "Raw binary packing on lossy RF links without CRC/sequence/FEC" },
+    RuleInfo { id: "MTU_EXCEEDED_LITERAL", category: "Link Assurance", languages: "py,rs,c,cpp,ts,js", summary: "String literal send exceeding link MTU" },
+    RuleInfo { id: "MTU_EXCEEDED_PAYLOAD", category: "Link Assurance", languages: "c,cpp", summary: "C/C++ send buffer/length (via sizeof/array declaration or constant) exceeding link MTU" },
+    RuleInfo { id: "UNBATCHED_SEND_IN_LOOP", category: "Link Assurance", languages: "py,rs,c,cpp,ts,js", summary: "Unbatched send/write inside a loop incurring excessive header overhead" },
+    RuleInfo { id: "BLOCKING_IO_IN_ASYNC", category: "Concurrency", languages: "py,rs,c,cpp,ts,js", summary: "Blocking sleep/sync I/O inside async/RTOS task" },
+    RuleInfo { id: "TIMEOUT_BELOW_LINK_LATENCY", category: "Link Assurance", languages: "py,rs,c,cpp", summary: "Socket timeout shorter than physical link base latency" },
+    RuleInfo { id: "MISSING_ABORT_TIMEOUT", category: "Link Assurance", languages: "ts,js", summary: "fetch() without AbortSignal timeout on high-latency link" },
+    RuleInfo { id: "NO_TIMEOUT_ON_LOSSY_LINK", category: "Link Assurance", languages: "py,rs,c,cpp", summary: "Socket created without timeout on lossy/high-latency link" },
+];
+
+pub fn list_rules() -> &'static [RuleInfo] {
+    RULE_CATALOG
+}
+
+pub const TOTAL_RULES_COUNT: usize = RULE_CATALOG.len();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lang {
@@ -107,8 +162,10 @@ struct WalkContext {
     has_http_timeout_in_file: bool,
     has_atomic_replace_in_file: bool,
     has_c_socket_timeout_in_file: bool,
+    has_c_connect_timeout_in_file: bool,
     has_framing_in_file: bool,
     local_sink_vars: HashSet<String>,
+    cpp_array_sizes: HashMap<String, usize>,
 }
 
 const MONEY_KEYWORDS: &[&str] = &[
@@ -432,6 +489,14 @@ pub fn analyze_source(
         || source.contains("poll(")
         || source.contains("epoll_wait(");
 
+    let has_c_connect_timeout_in_file = source.contains("select(")
+        || source.contains("poll(")
+        || source.contains("epoll_wait(")
+        || source.contains("O_NONBLOCK")
+        || source.contains("SOCK_NONBLOCK")
+        || source.contains("FIONBIO")
+        || source.contains("WSAWaitForMultipleEvents");
+
     let lower_src = source.to_ascii_lowercase();
     let has_framing_in_file = lower_src.contains("crc")
         || lower_src.contains("checksum")
@@ -445,6 +510,11 @@ pub fn analyze_source(
         || lower_src.contains("reed_solomon");
 
     let local_sink_vars = collect_local_sink_vars(source);
+    let cpp_array_sizes = if lang == Lang::Cpp {
+        collect_cpp_array_sizes(tree.root_node(), source)
+    } else {
+        HashMap::new()
+    };
 
     let ctx = WalkContext {
         in_loop: false,
@@ -457,8 +527,10 @@ pub fn analyze_source(
         has_http_timeout_in_file,
         has_atomic_replace_in_file,
         has_c_socket_timeout_in_file,
+        has_c_connect_timeout_in_file,
         has_framing_in_file,
         local_sink_vars,
+        cpp_array_sizes,
     };
 
     walk_node(
@@ -917,8 +989,10 @@ fn walk_node(
         has_http_timeout_in_file: ctx.has_http_timeout_in_file,
         has_atomic_replace_in_file: ctx.has_atomic_replace_in_file,
         has_c_socket_timeout_in_file: ctx.has_c_socket_timeout_in_file,
+        has_c_connect_timeout_in_file: ctx.has_c_connect_timeout_in_file,
         has_framing_in_file: ctx.has_framing_in_file,
         local_sink_vars: ctx.local_sink_vars.clone(),
+        cpp_array_sizes: ctx.cpp_array_sizes.clone(),
     };
 
     inspect_gardawg_node(
@@ -1506,14 +1580,23 @@ fn inspect_gardawg_node(
                     .unwrap_or("");
                 let base_name = callee.rsplit("::").next().unwrap_or(callee);
 
-                // GR002: Blocking recv/read/connect without socket timeouts / select / poll
-                if matches!(base_name, "recv" | "recvfrom" | "connect") && !ctx.has_c_socket_timeout_in_file {
+                // GR002: Blocking recv/recvfrom/connect without appropriate timeout handling
+                if matches!(base_name, "recv" | "recvfrom") && !ctx.has_c_socket_timeout_in_file {
                     push_finding(
                         findings, source, lang, "GR002-MISSING-TIMEOUT-CPP", "gardawg-ast",
                         Severity::Error, "high", file_label, line, col, snippet.clone(),
-                        format!("Blocking `{base_name}()` call without `SO_RCVTIMEO`/`SO_SNDTIMEO` or `select`/`poll` timeout."),
+                        format!("Blocking `{base_name}()` call without `SO_RCVTIMEO` or `select`/`poll` timeout."),
                         None,
-                        Some("Configure socket timeout before I/O:\n```c\nstruct timeval tv = { .tv_sec = 5, .tv_usec = 0 };\nsetsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));\n```".into()),
+                        Some("Configure socket receive timeout before I/O:\n```c\nstruct timeval tv = { .tv_sec = 5, .tv_usec = 0 };\nsetsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));\n```".into()),
+                        None,
+                    );
+                } else if base_name == "connect" && !ctx.has_c_connect_timeout_in_file {
+                    push_finding(
+                        findings, source, lang, "GR002-MISSING-TIMEOUT-CPP", "gardawg-ast",
+                        Severity::Error, "high", file_label, line, col, snippet.clone(),
+                        "Blocking `connect()` call without non-blocking `select`/`poll` timeout (`SO_RCVTIMEO` does not bound `connect()`).".into(),
+                        None,
+                        Some("Use non-blocking `connect()` with `poll()`/`select()`:\n```c\nfcntl(sock, F_SETFL, fcntl(sock, F_GETFL, 0) | O_NONBLOCK);\nif (connect(sock, addr, addrlen) < 0 && errno == EINPROGRESS) {\n    struct pollfd pfd = { .fd = sock, .events = POLLOUT };\n    if (poll(&pfd, 1, 5000) <= 0) { /* timeout or error */ }\n}\n```".into()),
                         None,
                     );
                 }
@@ -1521,7 +1604,25 @@ fn inspect_gardawg_node(
                 // GR004: Ignored return codes on critical I/O/system calls without (void) cast
                 if matches!(
                     base_name,
-                    "write" | "fwrite" | "fflush" | "fsync" | "sendto" | "pthread_mutex_lock"
+                    "write"
+                        | "fwrite"
+                        | "fflush"
+                        | "fsync"
+                        | "sendto"
+                        | "send"
+                        | "recv"
+                        | "recvfrom"
+                        | "read"
+                        | "fread"
+                        | "connect"
+                        | "bind"
+                        | "listen"
+                        | "snprintf"
+                        | "scanf"
+                        | "sscanf"
+                        | "fscanf"
+                        | "fopen"
+                        | "pthread_mutex_lock"
                 ) {
                     let is_bare_stmt = node
                         .parent()
@@ -1533,9 +1634,43 @@ fn inspect_gardawg_node(
                             Severity::Warning, "high", file_label, line, col, snippet.clone(),
                             format!("Return value of `{base_name}()` is silently ignored."),
                             None,
-                            Some("Check the return code or cast `(void)` if intentionally ignored:\n```c\nif (fsync(fd) < 0) { perror(\"fsync\"); }\n```".into()),
+                            Some(ignored_cpp_return_remediation(base_name)),
                             None,
                         );
+                    }
+                }
+
+                // GR006: Unchecked memcpy/memmove without sizeof(dst) or bounds guard
+                if matches!(base_name, "memcpy" | "memmove") {
+                    let args = extract_cpp_call_args(node, source);
+                    if args.len() == 3 {
+                        let dst_compact: String = args[0].chars().filter(|c| !c.is_whitespace()).collect();
+                        let len_compact: String = args[2].chars().filter(|c| !c.is_whitespace()).collect();
+                        let dst_base = dst_compact.trim_start_matches('&');
+                        let bounded_by_dst_sizeof = len_compact == format!("sizeof({dst_base})")
+                            || len_compact == format!("sizeof*{dst_base}");
+                        let mut win_start = node.start_byte().saturating_sub(320);
+                        while win_start > 0 && !source.is_char_boundary(win_start) {
+                            win_start -= 1;
+                        }
+                        let before = &source[win_start..node.start_byte()];
+                        let len_trim = args[2].trim();
+                        let has_bounds_guard = len_compact.contains("min(")
+                            || (before.contains("sizeof(") && (before.contains('<') || before.contains("<=") || before.contains('>')))
+                            || before.contains(&format!("{len_trim}<"))
+                            || before.contains(&format!("{len_trim} <"))
+                            || before.contains(&format!("{len_trim}<="))
+                            || before.contains(&format!("{len_trim} <="));
+                        if !bounded_by_dst_sizeof && !has_bounds_guard {
+                            push_finding(
+                                findings, source, lang, "GR006-UNCHECKED-MEMCPY-CPP", "gardawg-ast",
+                                Severity::Error, "high", file_label, line, col, snippet.clone(),
+                                format!("Unchecked `{base_name}()` length `{}` has no visible `sizeof({})` or bounds check.", args[2].trim(), args[0].trim()),
+                                None,
+                                Some(format!("Validate length against destination capacity before `{base_name}`:\n```c\nif (len > sizeof(dst)) {{ return -EINVAL; }}\n{base_name}(dst, src, len);\n```")),
+                                None,
+                            );
+                        }
                     }
                 }
 
@@ -1568,7 +1703,7 @@ fn inspect_gardawg_node(
                     if !after.contains("NULL") && !after.contains("nullptr") && !after.contains("if (!") && !after.contains("if(!") {
                         push_finding(
                             findings, source, lang, "GR007-UNCHECKED-ALLOC-CPP", "gardawg-ast",
-                            Severity::Warning, "high", file_label, line, col, snippet,
+                            Severity::Warning, "high", file_label, line, col, snippet.clone(),
                             format!("Allocation `{base_name}()` has no visible NULL check."),
                             None,
                             Some("Check allocation result before use:\n```c\nvoid *p = malloc(n);\nif (!p) { return -ENOMEM; }\n```".into()),
@@ -1576,6 +1711,389 @@ fn inspect_gardawg_node(
                         );
                     }
                 }
+            } else if kind == "if_statement" {
+                if let Some(conseq) = node.child_by_field_name("consequence") {
+                    if conseq.kind() == "compound_statement" && cpp_compound_stmt_count(conseq) == 0 {
+                        push_finding(
+                            findings, source, lang, "GR004-EMPTY-ERROR-BRANCH-CPP", "gardawg-ast",
+                            Severity::Warning, "high", file_label, line, col, snippet.clone(),
+                            "Empty `if` branch leaves error or control path silently unhandled.".into(),
+                            None,
+                            Some("Handle or log the condition explicitly (or return an error code) rather than leaving an empty block.".into()),
+                            None,
+                        );
+                    }
+                }
+                if let Some(alt) = node.child_by_field_name("alternative") {
+                    if let Some(body) = (0..alt.named_child_count())
+                        .filter_map(|i| alt.named_child(i))
+                        .find(|n| n.kind() == "compound_statement")
+                    {
+                        if cpp_compound_stmt_count(body) == 0 {
+                            let ap = alt.start_position();
+                            let alt_snip = alt.utf8_text(source.as_bytes()).ok().map(|s| s.lines().next().unwrap_or(s).trim().to_string());
+                            push_finding(
+                                findings, source, lang, "GR004-EMPTY-ERROR-BRANCH-CPP", "gardawg-ast",
+                                Severity::Warning, "high", file_label, ap.row + 1, ap.column + 1, alt_snip,
+                                "Empty `else` branch leaves fallback/error path silently unhandled.".into(),
+                                None,
+                                Some("Handle the `else` path explicitly or remove the dead branch.".into()),
+                                None,
+                            );
+                        }
+                    }
+                }
+            } else if kind == "function_definition" {
+                if let Some(body) = node.child_by_field_name("body") {
+                    if body.kind() == "compound_statement" {
+                        // GR005-STUB-BODY-CPP
+                        if !is_test_or_example_path(file_label) {
+                            let stmt_cnt = cpp_compound_stmt_count(body);
+                            let body_txt = body.utf8_text(source.as_bytes()).unwrap_or("");
+                            let body_lower = body_txt.to_ascii_lowercase();
+                            let has_stub_marker = body_lower.contains("todo")
+                                || body_lower.contains("fixme")
+                                || body_lower.contains("stub")
+                                || body_lower.contains("placeholder")
+                                || body_lower.contains("not implemented")
+                                || body_lower.contains("unimplemented");
+                            let is_trivial_stub_ret = stmt_cnt == 1 && is_cpp_trivial_return_body(body, source);
+                            if stmt_cnt == 0 || (is_trivial_stub_ret && has_stub_marker) {
+                                push_finding(
+                                    findings, source, lang, "GR005-STUB-BODY-CPP", "gardawg-ast",
+                                    Severity::Warning, "medium", file_label, line, col, snippet.clone(),
+                                    "C/C++ function has an empty or stubbed body.".into(),
+                                    None,
+                                    Some("Implement the function body or return an explicit status/error rather than leaving a stub.".into()),
+                                    None,
+                                );
+                            }
+                        }
+
+                        // GR004-RESOURCE-LEAK-CPP: intra-function fopen/open/socket/accept leak or early return leak
+                        check_cpp_resource_leaks(body, source, lang, file_label, findings);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn ignored_cpp_return_remediation(base_name: &str) -> String {
+    let example = match base_name {
+        "fopen" => "FILE *fp = fopen(path, \"r\");\nif (!fp) { perror(\"fopen\"); return -1; }".to_string(),
+        "snprintf" => "int n = snprintf(buf, sizeof(buf), ...);\nif (n < 0 || (size_t)n >= sizeof(buf)) { /* handle truncation/error */ }".to_string(),
+        "scanf" | "sscanf" | "fscanf" => format!("if ({base_name}(...) != expected_fields) {{ /* handle parse error */ }}"),
+        "connect" | "bind" | "listen" => format!("if ({base_name}(...) < 0) {{ perror(\"{base_name}\"); return -1; }}"),
+        "send" | "sendto" | "recv" | "recvfrom" | "read" | "write" => {
+            format!("ssize_t n = {base_name}(...);\nif (n < 0) {{ perror(\"{base_name}\"); }}")
+        }
+        "fread" | "fwrite" => format!("if ({base_name}(...) != expected_count) {{ /* handle short I/O */ }}"),
+        "pthread_mutex_lock" => "if (pthread_mutex_lock(&mtx) != 0) { /* handle lock failure */ }".to_string(),
+        _ => format!("if ({base_name}(...) < 0) {{ perror(\"{base_name}\"); }}"),
+    };
+    format!("Check the return code of `{base_name}()` or cast `(void)` if intentionally ignored:\n```c\n{example}\n```")
+}
+
+fn extract_cpp_call_args<'a>(node: Node, source: &'a str) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    if let Some(args_node) = node.child_by_field_name("arguments") {
+        for i in 0..args_node.named_child_count() {
+            if let Some(ch) = args_node.named_child(i) {
+                if let Ok(t) = ch.utf8_text(source.as_bytes()) {
+                    out.push(t);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn cpp_compound_stmt_count(compound: Node) -> usize {
+    (0..compound.named_child_count())
+        .filter_map(|i| compound.named_child(i))
+        .filter(|n| n.kind() != "comment")
+        .count()
+}
+
+fn is_cpp_trivial_return_body(compound: Node, source: &str) -> bool {
+    for i in 0..compound.named_child_count() {
+        if let Some(ch) = compound.named_child(i) {
+            if ch.kind() == "comment" {
+                continue;
+            }
+            if ch.kind() == "return_statement" {
+                let compact: String = ch
+                    .utf8_text(source.as_bytes())
+                    .unwrap_or("")
+                    .chars()
+                    .filter(|c| !c.is_whitespace())
+                    .collect();
+                return matches!(
+                    compact.as_str(),
+                    "return;" | "return0;" | "return-1;" | "returnNULL;" | "returnnullptr;" | "returnfalse;" | "returntrue;"
+                );
+            }
+            return false;
+        }
+    }
+    false
+}
+
+fn cpp_type_elem_bytes(type_text: &str) -> usize {
+    let t = type_text.trim();
+    if t.contains("uint16_t") || t.contains("int16_t") || t.contains("short") {
+        2
+    } else if t.contains("uint32_t") || t.contains("int32_t") || t.contains("float") {
+        4
+    } else if t.contains("uint64_t") || t.contains("int64_t") || t.contains("double") {
+        8
+    } else {
+        1
+    }
+}
+
+fn collect_cpp_array_sizes(root: Node, source: &str) -> HashMap<String, usize> {
+    fn walk(node: Node, source: &str, out: &mut HashMap<String, usize>) {
+        if node.kind() == "declaration" {
+            let type_txt = node
+                .child_by_field_name("type")
+                .and_then(|n| n.utf8_text(source.as_bytes()).ok())
+                .unwrap_or("");
+            let elem_sz = cpp_type_elem_bytes(type_txt);
+            for i in 0..node.named_child_count() {
+                if let Some(ch) = node.named_child(i) {
+                    let decl = if ch.kind() == "init_declarator" {
+                        ch.child_by_field_name("declarator")
+                    } else {
+                        Some(ch)
+                    };
+                    if let Some(arr) = decl.filter(|d| d.kind() == "array_declarator") {
+                        let name = arr
+                            .child_by_field_name("declarator")
+                            .and_then(|n| n.utf8_text(source.as_bytes()).ok())
+                            .map(|s| s.trim().to_string());
+                        let size_val = arr
+                            .child_by_field_name("size")
+                            .and_then(|n| n.utf8_text(source.as_bytes()).ok())
+                            .and_then(|s| s.trim().parse::<usize>().ok());
+                        if let (Some(name), Some(len)) = (name, size_val) {
+                            if !name.is_empty() && len > 0 {
+                                out.insert(name, len.saturating_mul(elem_sz));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for i in 0..node.child_count() {
+            if let Some(ch) = node.child(i) {
+                walk(ch, source, out);
+            }
+        }
+    }
+    let mut map = HashMap::new();
+    walk(root, source, &mut map);
+    map
+}
+
+fn check_cpp_resource_leaks(
+    body: Node,
+    source: &str,
+    lang: Lang,
+    file_label: &str,
+    findings: &mut Vec<Finding>,
+) {
+    struct Acq {
+        var: String,
+        callee: String,
+        start_byte: usize,
+        end_byte: usize,
+        line: usize,
+        col: usize,
+        snippet: Option<String>,
+    }
+
+    fn walk_collect<'t, 's>(
+        node: Node<'t>,
+        source: &'s str,
+        acqs: &mut Vec<Acq>,
+        closes: &mut Vec<(String, usize)>,
+        returns: &mut Vec<(Node<'t>, usize, String)>,
+        gotos: &mut Vec<usize>,
+    ) {
+        match node.kind() {
+            "init_declarator" => {
+                if let (Some(decl), Some(val)) = (node.child_by_field_name("declarator"), node.child_by_field_name("value")) {
+                    if val.kind() == "call_expression" {
+                        let callee = val
+                            .child_by_field_name("function")
+                            .and_then(|n| n.utf8_text(source.as_bytes()).ok())
+                            .unwrap_or("");
+                        let base = callee.rsplit("::").next().unwrap_or(callee);
+                        if matches!(base, "fopen" | "open" | "socket" | "accept") {
+                            let dtxt = decl.utf8_text(source.as_bytes()).unwrap_or("").trim();
+                            let var = dtxt.trim_start_matches('*').trim().to_string();
+                            if var.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !var.is_empty() {
+                                let pos = node.start_position();
+                                let snip = node.utf8_text(source.as_bytes()).ok().map(|s| s.lines().next().unwrap_or(s).trim().to_string());
+                                acqs.push(Acq {
+                                    var,
+                                    callee: base.to_string(),
+                                    start_byte: node.start_byte(),
+                                    end_byte: node.end_byte(),
+                                    line: pos.row + 1,
+                                    col: pos.column + 1,
+                                    snippet: snip,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            "assignment_expression" => {
+                if let (Some(lhs), Some(rhs)) = (node.child_by_field_name("left"), node.child_by_field_name("right")) {
+                    if rhs.kind() == "call_expression" {
+                        let callee = rhs
+                            .child_by_field_name("function")
+                            .and_then(|n| n.utf8_text(source.as_bytes()).ok())
+                            .unwrap_or("");
+                        let base = callee.rsplit("::").next().unwrap_or(callee);
+                        if matches!(base, "fopen" | "open" | "socket" | "accept") {
+                            let var = lhs.utf8_text(source.as_bytes()).unwrap_or("").trim().to_string();
+                            if var.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !var.is_empty() {
+                                let pos = node.start_position();
+                                let snip = node.utf8_text(source.as_bytes()).ok().map(|s| s.lines().next().unwrap_or(s).trim().to_string());
+                                acqs.push(Acq {
+                                    var,
+                                    callee: base.to_string(),
+                                    start_byte: node.start_byte(),
+                                    end_byte: node.end_byte(),
+                                    line: pos.row + 1,
+                                    col: pos.column + 1,
+                                    snippet: snip,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            "call_expression" => {
+                let callee = node
+                    .child_by_field_name("function")
+                    .and_then(|n| n.utf8_text(source.as_bytes()).ok())
+                    .unwrap_or("");
+                let base = callee.rsplit("::").next().unwrap_or(callee);
+                if matches!(base, "fclose" | "close" | "closesocket") {
+                    let args = extract_cpp_call_args(node, source);
+                    if let Some(arg0) = args.first() {
+                        closes.push((arg0.trim().to_string(), node.start_byte()));
+                    }
+                }
+            }
+            "return_statement" => {
+                let txt = node.utf8_text(source.as_bytes()).unwrap_or("").trim().to_string();
+                returns.push((node, node.start_byte(), txt));
+            }
+            "goto_statement" => {
+                gotos.push(node.start_byte());
+            }
+            _ => {}
+        }
+        for i in 0..node.child_count() {
+            if let Some(ch) = node.child(i) {
+                walk_collect(ch, source, acqs, closes, returns, gotos);
+            }
+        }
+    }
+
+    let mut acqs = Vec::new();
+    let mut closes = Vec::new();
+    let mut returns = Vec::new();
+    let mut gotos = Vec::new();
+    walk_collect(body, source, &mut acqs, &mut closes, &mut returns, &mut gotos);
+
+    for acq in acqs {
+        let returned_handle = returns.iter().any(|(_, _, txt)| {
+            let val = txt.strip_prefix("return").unwrap_or("").trim().trim_end_matches(';').trim();
+            val == acq.var
+        });
+        if returned_handle {
+            continue;
+        }
+        let close_bytes: Vec<usize> = closes
+            .iter()
+            .filter(|(v, b)| v == &acq.var && *b > acq.end_byte)
+            .map(|(_, b)| *b)
+            .collect();
+
+        if close_bytes.is_empty() {
+            push_finding(
+                findings, source, lang, "GR004-RESOURCE-LEAK-CPP", "gardawg-ast",
+                Severity::Warning, "high", file_label, acq.line, acq.col, acq.snippet.clone(),
+                format!("Handle `{}` opened via `{}()` has no matching `fclose`/`close` in this function.", acq.var, acq.callee),
+                None,
+                Some(format!("Ensure `{}` is closed on all exit paths before returning.", acq.var)),
+                None,
+            );
+            continue;
+        }
+
+        let max_close = *close_bytes.iter().max().unwrap_or(&0);
+        let has_goto_cleanup = gotos.iter().any(|&gb| gb > acq.end_byte && gb < max_close);
+        if has_goto_cleanup {
+            continue;
+        }
+
+        for (ret_node, ret_byte, _) in &returns {
+            if *ret_byte <= acq.end_byte || *ret_byte >= max_close {
+                continue;
+            }
+            // Check if this early return is inside an error/null guard on the handle itself
+            let mut is_self_guard = false;
+            let mut cur = ret_node.parent();
+            while let Some(p) = cur {
+                if p.start_byte() < acq.start_byte {
+                    break;
+                }
+                if p.kind() == "if_statement" {
+                    if let Some(cond) = p.child_by_field_name("condition") {
+                        let c: String = cond.utf8_text(source.as_bytes()).unwrap_or("").chars().filter(|ch| !ch.is_whitespace()).collect();
+                        let v = &acq.var;
+                        if c.contains(&format!("!{v}"))
+                            || c.contains(&format!("{v}==NULL"))
+                            || c.contains(&format!("NULL=={v}"))
+                            || c.contains(&format!("{v}==nullptr"))
+                            || c.contains(&format!("{v}<0"))
+                            || c.contains(&format!("{v}<=-1"))
+                            || c.contains(&format!("{v}==-1"))
+                            || c.contains("INVALID_SOCKET")
+                        {
+                            is_self_guard = true;
+                            break;
+                        }
+                    }
+                }
+                cur = p.parent();
+            }
+            if is_self_guard {
+                continue;
+            }
+            let closed_before_ret_in_block = ret_node.parent().map(|blk| {
+                close_bytes.iter().any(|&cb| cb >= blk.start_byte() && cb < *ret_byte)
+            }).unwrap_or(false);
+            if !closed_before_ret_in_block {
+                let rp = ret_node.start_position();
+                let rsnip = ret_node.utf8_text(source.as_bytes()).ok().map(|s| s.trim().to_string());
+                push_finding(
+                    findings, source, lang, "GR004-RESOURCE-LEAK-CPP", "gardawg-ast",
+                    Severity::Warning, "high", file_label, rp.row + 1, rp.column + 1, rsnip,
+                    format!("Early `return` leaks handle `{}` opened via `{}()`.", acq.var, acq.callee),
+                    None,
+                    Some(format!("Close `{}` before returning (or jump to a shared cleanup label).", acq.var)),
+                    None,
+                );
+                break;
             }
         }
     }
@@ -1939,6 +2457,24 @@ fn inspect_link_call(
                     Some(budget),
                 );
             }
+        } else if lang == Lang::Cpp {
+            if let Some(inferred_len) = infer_cpp_send_payload_bytes(node, source, callee, ctx) {
+                if inferred_len > profile.max_payload_bytes {
+                    emitted_mtu = true;
+                    let budget = evaluate_payload(profile, inferred_len, effective_hz);
+                    push_finding(
+                        findings, source, lang, "MTU_EXCEEDED_PAYLOAD", "linkguard-ast",
+                        Severity::Error, "high", file_label, line, col, Some(snippet.clone()),
+                        format!(
+                            "Inferred send payload ({} B) exceeds {} MTU ({} B), splitting into {} fragments (loss={:.2}%).",
+                            inferred_len, profile.id, profile.max_payload_bytes, budget.fragments_per_message, budget.packet_loss_prob_pct
+                        ),
+                        Some("Fragmentation & BER Amplification: P(loss) = 1 - (1 - BER)^(wire_bits)".into()),
+                        Some(format!("Chunk or compress payload to <= {safe_bytes} B for {} single-MTU delivery.", profile.id)),
+                        Some(budget),
+                    );
+                }
+            }
         }
         if !emitted_mtu && !ctx.in_batch_guard {
             let budget = evaluate_payload(profile, 16, effective_hz);
@@ -2079,6 +2615,35 @@ fn inspect_link_call(
             None,
         );
     }
+}
+
+fn infer_cpp_send_payload_bytes(node: Node, source: &str, callee: &str, ctx: &WalkContext) -> Option<usize> {
+    let args = extract_cpp_call_args(node, source);
+    let base = callee.rsplit("::").next().unwrap_or(callee).rsplit('.').next().unwrap_or(callee);
+    let len_expr = if matches!(base, "send" | "sendto" | "write") && args.len() >= 3 {
+        args[2].trim()
+    } else if args.len() == 2 {
+        args[1].trim()
+    } else {
+        return None;
+    };
+
+    if let Ok(n) = len_expr.parse::<usize>() {
+        return (n > 0).then_some(n);
+    }
+    let compact: String = len_expr.chars().filter(|c| !c.is_whitespace()).collect();
+    if let Some(inner) = compact.strip_prefix("sizeof(").and_then(|s| s.strip_suffix(')')) {
+        if let Some(&sz) = ctx.cpp_array_sizes.get(inner) {
+            return Some(sz);
+        }
+        // Handle sizeof(uint8_t[128]) style expressions
+        if let Some((ty, rest)) = inner.split_once('[') {
+            if let Some(num) = rest.strip_suffix(']').and_then(|n| n.parse::<usize>().ok()) {
+                return Some(num.saturating_mul(cpp_type_elem_bytes(ty)));
+            }
+        }
+    }
+    None
 }
 
 fn extract_string_literal_len(call_text: &str) -> Option<usize> {
@@ -2358,6 +2923,51 @@ void loop() {
         let money_hits: Vec<_> = ts_f.iter().filter(|f| f.rule_id == "GR001-FLOAT-MONEY-TS").collect();
         assert_eq!(money_hits.len(), 1, "expected only `amount: number` to trigger GR001, got: {money_hits:?}");
         assert!(ts_f.iter().any(|f| f.rule_id == "GR004-SWALLOWED-ERR-TS"));
+    }
+
+    #[test]
+    fn cpp_safety_rules_and_sizeof_inference() {
+        let src = r#"
+#include <stdio.h>
+#include <string.h>
+#include <stdint.h>
+
+void empty_stub() {}
+
+// TODO stub
+int pending_handler() { return -1; }
+
+int copy_and_read(int sock, const char *path, const char *in, size_t n, int flag) {
+    char dst[32];
+    memcpy(dst, in, n);
+    FILE *fp = fopen(path, "r");
+    if (!fp) return -1;
+    if (flag < 0) {}
+    if (flag == 99) return -2;
+    fclose(fp);
+    return 0;
+}
+
+void leak_no_close(const char *path) {
+    FILE *f = fopen(path, "r");
+    (void)f;
+}
+
+void tx_loop(int sock) {
+    uint8_t pkt[128];
+    while (1) {
+        send(sock, pkt, sizeof(pkt), 0);
+    }
+}
+"#;
+        let lora = get_profile("lora-sf12").unwrap();
+        let f = analyze_source(src, Lang::Cpp, "src/fw.c", Some(&lora), 1.0, false).unwrap();
+        assert!(f.iter().any(|x| x.rule_id == "GR005-STUB-BODY-CPP"), "missing stub body: {f:?}");
+        assert!(f.iter().any(|x| x.rule_id == "GR006-UNCHECKED-MEMCPY-CPP"), "missing memcpy: {f:?}");
+        assert!(f.iter().any(|x| x.rule_id == "GR004-EMPTY-ERROR-BRANCH-CPP"), "missing empty branch: {f:?}");
+        assert!(f.iter().any(|x| x.rule_id == "GR004-RESOURCE-LEAK-CPP"), "missing resource leak: {f:?}");
+        assert!(f.iter().any(|x| x.rule_id == "GR004-IGNORED-RETURN-CPP"), "missing ignored return: {f:?}");
+        assert!(f.iter().any(|x| x.rule_id == "MTU_EXCEEDED_PAYLOAD"), "missing sizeof MTU inference: {f:?}");
     }
 
     #[test]

@@ -66,6 +66,8 @@ pub struct CheckReport {
     pub profile: Option<String>,
     pub pedantic: bool,
     pub suppressed_by_baseline: usize,
+    #[serde(default)]
+    pub link_failures_count: usize,
     pub findings_count: usize,
     pub findings: Vec<Finding>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]

@@ -90,6 +90,8 @@ pub struct LinkConfig {
     pub assumed_hz: f64,
     pub fail_on: String, // "none" | "critical" | "high" | "medium"
     pub max_diagnostics: Option<usize>,
+    pub max_loss_pct: Option<f64>,
+    pub max_airtime_ms: Option<f64>,
     pub paths: Vec<String>,
     #[serde(default)]
     pub payload_checks: Vec<PayloadCheckRule>,
@@ -177,6 +179,8 @@ impl Default for LinkConfig {
             assumed_hz: 10.0,
             fail_on: "high".to_string(),
             max_diagnostics: None,
+            max_loss_pct: None,
+            max_airtime_ms: None,
             paths: vec![".".to_string()],
             payload_checks: Vec::new(),
         }

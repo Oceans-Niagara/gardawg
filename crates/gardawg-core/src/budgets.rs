@@ -14,6 +14,8 @@ pub struct StandaloneBudgetsFile {
     #[serde(default = "default_fail_on")]
     pub fail_on: String,
     pub max_diagnostics: Option<usize>,
+    pub max_loss_pct: Option<f64>,
+    pub max_airtime_ms: Option<f64>,
     #[serde(default = "default_paths")]
     pub paths: Vec<String>,
     #[serde(default)]
@@ -39,6 +41,8 @@ pub fn load_standalone_budgets(path: &Path) -> anyhow::Result<LinkConfig> {
         assumed_hz: parsed.assumed_hz,
         fail_on: parsed.fail_on,
         max_diagnostics: parsed.max_diagnostics,
+        max_loss_pct: parsed.max_loss_pct,
+        max_airtime_ms: parsed.max_airtime_ms,
         paths: parsed.paths,
         payload_checks: parsed.payload_checks,
     })
@@ -47,6 +51,15 @@ pub fn load_standalone_budgets(path: &Path) -> anyhow::Result<LinkConfig> {
 pub fn evaluate_payload_checks(
     profile: &LinkProfile,
     checks: &[PayloadCheckRule],
+) -> Vec<PayloadCheckResult> {
+    evaluate_payload_checks_with_limits(profile, checks, None, None)
+}
+
+pub fn evaluate_payload_checks_with_limits(
+    profile: &LinkProfile,
+    checks: &[PayloadCheckRule],
+    default_max_loss_pct: Option<f64>,
+    default_max_airtime_ms: Option<f64>,
 ) -> Vec<PayloadCheckResult> {
     let mut results = Vec::with_capacity(checks.len());
     for rule in checks {
@@ -59,6 +72,24 @@ pub fn evaluate_payload_checks(
                 "FAIL (MTU): {} B splits into {} fragments (max MTU {} B)",
                 rule.bytes, rep.fragments_per_message, profile.max_payload_bytes
             );
+        }
+        if let Some(max_loss) = rule.max_loss_pct.or(default_max_loss_pct) {
+            if rep.packet_loss_prob_pct > max_loss {
+                passed = false;
+                reason = format!(
+                    "FAIL (BER LOSS): estimated packet loss {:.2}% exceeds max_loss_pct {:.2}%",
+                    rep.packet_loss_prob_pct, max_loss
+                );
+            }
+        }
+        if let Some(max_air) = rule.max_airtime_ms.or(default_max_airtime_ms) {
+            if rep.airtime_ms_per_message > max_air {
+                passed = false;
+                reason = format!(
+                    "FAIL (AIRTIME): airtime {:.2} ms exceeds max_airtime_ms {:.2} ms",
+                    rep.airtime_ms_per_message, max_air
+                );
+            }
         }
         results.push(PayloadCheckResult {
             name: rule.name.clone(),
@@ -146,6 +177,8 @@ mod tests {
                 bytes: 20,
                 hz: 0.2,
                 require_single_mtu: true,
+                max_loss_pct: None,
+                max_airtime_ms: None,
             }],
         );
         assert!(pass[0].passed);
@@ -157,9 +190,27 @@ mod tests {
                 bytes: 60,
                 hz: 0.1,
                 require_single_mtu: true,
+                max_loss_pct: None,
+                max_airtime_ms: None,
             }],
         );
         assert!(!fail[0].passed);
+
+        let loss_fail = evaluate_payload_checks_with_limits(
+            &lora,
+            &[PayloadCheckRule {
+                name: "lossy".into(),
+                bytes: 32,
+                hz: 0.2,
+                require_single_mtu: true,
+                max_loss_pct: Some(5.0),
+                max_airtime_ms: None,
+            }],
+            None,
+            None,
+        );
+        assert!(!loss_fail[0].passed);
+        assert!(loss_fail[0].reason.contains("BER LOSS"));
     }
 
     #[test]

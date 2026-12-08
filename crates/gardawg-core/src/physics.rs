@@ -14,6 +14,10 @@ pub struct PayloadCheckRule {
     pub hz: f64,
     #[serde(default)]
     pub require_single_mtu: bool,
+    #[serde(default)]
+    pub max_loss_pct: Option<f64>,
+    #[serde(default)]
+    pub max_airtime_ms: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

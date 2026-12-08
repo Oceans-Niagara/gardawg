@@ -78,26 +78,7 @@ pub fn strip_jsonc_comments(input: &str) -> String {
     out
 }
 
-fn is_on_path(bin_name: &str) -> bool {
-    let Some(path_var) = std::env::var_os("PATH") else {
-        return false;
-    };
-    #[cfg(windows)]
-    let candidates = [
-        format!("{bin_name}.exe"),
-        format!("{bin_name}.cmd"),
-        bin_name.to_string(),
-    ];
-    #[cfg(not(windows))]
-    let candidates = [bin_name.to_string()];
-
-    std::env::split_paths(&path_var).any(|dir| candidates.iter().any(|name| dir.join(name).is_file()))
-}
-
 pub fn resolve_mcp_command() -> String {
-    if is_on_path("gardawg") {
-        return "gardawg".to_string();
-    }
     if let Ok(exe) = std::env::current_exe() {
         let s = exe.to_string_lossy();
         #[cfg(windows)]

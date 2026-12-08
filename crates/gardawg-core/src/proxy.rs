@@ -17,6 +17,50 @@ pub enum ProxyTransport {
     Udp,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProxyDirection {
+    ClientToTarget,
+    TargetToClient,
+}
+
+#[cfg(windows)]
+struct WindowsTimerGuard;
+
+#[cfg(windows)]
+impl WindowsTimerGuard {
+    fn new() -> Self {
+        #[link(name = "winmm")]
+        extern "system" {
+            fn timeBeginPeriod(uPeriod: u32) -> u32;
+        }
+        unsafe {
+            let _ = timeBeginPeriod(1);
+        }
+        Self
+    }
+}
+
+#[cfg(windows)]
+impl Drop for WindowsTimerGuard {
+    fn drop(&mut self) {
+        #[link(name = "winmm")]
+        extern "system" {
+            fn timeEndPeriod(uPeriod: u32) -> u32;
+        }
+        unsafe {
+            let _ = timeEndPeriod(1);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+struct WindowsTimerGuard;
+
+#[cfg(not(windows))]
+impl WindowsTimerGuard {
+    fn new() -> Self { Self }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ProxySummary {
     pub transport: String,
@@ -31,6 +75,12 @@ pub struct ProxySummary {
     pub fragments: u64,
     pub queue_drops: u64,
     pub ber_drops: u64,
+    pub client_to_target_packets_in: u64,
+    pub client_to_target_queue_drops: u64,
+    pub client_to_target_ber_drops: u64,
+    pub target_to_client_packets_in: u64,
+    pub target_to_client_queue_drops: u64,
+    pub target_to_client_ber_drops: u64,
     pub offered_load_bps: f64,
     pub delivered_goodput_bps: f64,
 }
@@ -93,6 +143,12 @@ struct ShaperState {
     fragments: u64,
     queue_drops: u64,
     ber_drops: u64,
+    c2t_packets_in: u64,
+    c2t_queue_drops: u64,
+    c2t_ber_drops: u64,
+    t2c_packets_in: u64,
+    t2c_queue_drops: u64,
+    t2c_ber_drops: u64,
 }
 
 pub struct LinkShaper {
@@ -131,6 +187,12 @@ impl LinkShaper {
                 fragments: 0,
                 queue_drops: 0,
                 ber_drops: 0,
+                c2t_packets_in: 0,
+                c2t_queue_drops: 0,
+                c2t_ber_drops: 0,
+                t2c_packets_in: 0,
+                t2c_queue_drops: 0,
+                t2c_ber_drops: 0,
             }),
         }
     }
@@ -143,6 +205,10 @@ impl LinkShaper {
     }
 
     pub async fn admit_and_shape(&self, payload_len: usize) -> PacketDecision {
+        self.admit_and_shape_dir(payload_len, ProxyDirection::ClientToTarget).await
+    }
+
+    pub async fn admit_and_shape_dir(&self, payload_len: usize, dir: ProxyDirection) -> PacketDecision {
         let mut st = self.state.lock().await;
         let now = Instant::now();
         if st.first_packet_at.is_none() {
@@ -155,6 +221,10 @@ impl LinkShaper {
         st.tokens_bits = (st.tokens_bits + dt * st.profile.effective_goodput_bps).min(max_bucket);
 
         st.packets_in += 1;
+        match dir {
+            ProxyDirection::ClientToTarget => st.c2t_packets_in += 1,
+            ProxyDirection::TargetToClient => st.t2c_packets_in += 1,
+        }
         st.bytes_in += payload_len as u64;
 
         let mtu = st.profile.max_payload_bytes.max(1);
@@ -166,6 +236,10 @@ impl LinkShaper {
 
         if st.queued_bytes + wire_bytes > st.profile.queue_capacity_bytes {
             st.queue_drops += 1;
+            match dir {
+                ProxyDirection::ClientToTarget => st.c2t_queue_drops += 1,
+                ProxyDirection::TargetToClient => st.t2c_queue_drops += 1,
+            }
             return PacketDecision::DropQueue;
         }
 
@@ -174,6 +248,10 @@ impl LinkShaper {
         let roll: f64 = st.rng.gen();
         if roll < p_loss {
             st.ber_drops += 1;
+            match dir {
+                ProxyDirection::ClientToTarget => st.c2t_ber_drops += 1,
+                ProxyDirection::TargetToClient => st.t2c_ber_drops += 1,
+            }
             return PacketDecision::DropBer;
         }
 
@@ -227,6 +305,12 @@ impl LinkShaper {
             fragments: st.fragments,
             queue_drops: st.queue_drops,
             ber_drops: st.ber_drops,
+            client_to_target_packets_in: st.c2t_packets_in,
+            client_to_target_queue_drops: st.c2t_queue_drops,
+            client_to_target_ber_drops: st.c2t_ber_drops,
+            target_to_client_packets_in: st.t2c_packets_in,
+            target_to_client_queue_drops: st.t2c_queue_drops,
+            target_to_client_ber_drops: st.t2c_ber_drops,
             offered_load_bps: ((st.bytes_in as f64 * 8.0 / active_secs) * 100.0).round() / 100.0,
             delivered_goodput_bps: ((st.bytes_forwarded as f64 * 8.0 / active_secs) * 100.0).round() / 100.0,
         }
@@ -296,10 +380,22 @@ pub async fn run_proxy(
     seed: u64,
     transport: ProxyTransport,
 ) -> Result<(), String> {
+    run_proxy_with_duration(listen_addr, target_addr, profile, seed, transport, None).await
+}
+
+pub async fn run_proxy_with_duration(
+    listen_addr: &str,
+    target_addr: &str,
+    profile: LinkProfile,
+    seed: u64,
+    transport: ProxyTransport,
+    duration_secs: Option<u64>,
+) -> Result<(), String> {
+    let _timer_guard = WindowsTimerGuard::new();
     let shaper = Arc::new(LinkShaper::new(transport, profile, seed));
     match transport {
-        ProxyTransport::Tcp => run_tcp_proxy(listen_addr, target_addr, shaper).await,
-        ProxyTransport::Udp => run_udp_proxy(listen_addr, target_addr, shaper).await,
+        ProxyTransport::Tcp => run_tcp_proxy(listen_addr, target_addr, shaper, duration_secs).await,
+        ProxyTransport::Udp => run_udp_proxy(listen_addr, target_addr, shaper, duration_secs).await,
     }
 }
 
@@ -313,10 +409,11 @@ pub async fn run_proxy_live(
     metrics_tx: watch::Sender<ProxyMetrics>,
     profile_rx: watch::Receiver<LinkProfile>,
 ) -> Result<(), String> {
+    let _timer_guard = WindowsTimerGuard::new();
     spawn_metrics_sampler(Arc::clone(&shaper), metrics_tx, profile_rx);
     match transport {
-        ProxyTransport::Tcp => run_tcp_proxy(listen_addr, target_addr, shaper).await,
-        ProxyTransport::Udp => run_udp_proxy(listen_addr, target_addr, shaper).await,
+        ProxyTransport::Tcp => run_tcp_proxy(listen_addr, target_addr, shaper, None).await,
+        ProxyTransport::Udp => run_udp_proxy(listen_addr, target_addr, shaper, None).await,
     }
 }
 
@@ -335,10 +432,25 @@ pub async fn serve_tcp_listener(
     }
 }
 
+async fn wait_stop_signal(duration_secs: Option<u64>) {
+    match duration_secs {
+        Some(secs) => {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = tokio::time::sleep(Duration::from_secs(secs)) => {}
+            }
+        }
+        None => {
+            let _ = tokio::signal::ctrl_c().await;
+        }
+    }
+}
+
 async fn run_tcp_proxy(
     listen_addr: &str,
     target_addr: &str,
     shaper: Arc<LinkShaper>,
+    duration_secs: Option<u64>,
 ) -> Result<(), String> {
     let listener = TcpListener::bind(listen_addr)
         .await
@@ -352,12 +464,18 @@ async fn run_tcp_proxy(
             st.profile.max_payload_bytes, shaper.seed
         );
     }
-    eprintln!("[gardawg tcp proxy] Press Ctrl-C to stop and print deterministic JSON summary.");
+    if let Some(secs) = duration_secs {
+        eprintln!("[gardawg tcp proxy] Running for {secs}s (or press Ctrl-C) to stop and print JSON summary.");
+    } else {
+        eprintln!("[gardawg tcp proxy] Press Ctrl-C to stop and print deterministic JSON summary.");
+    }
 
     let target_owned = target_addr.to_string();
+    let stop_fut = wait_stop_signal(duration_secs);
+    tokio::pin!(stop_fut);
     loop {
         tokio::select! {
-            _ = tokio::signal::ctrl_c() => {
+            _ = &mut stop_fut => {
                 let summary = shaper.summary().await;
                 println!("{}", serde_json::to_string_pretty(&summary).unwrap_or_default());
                 break;
@@ -398,7 +516,7 @@ async fn handle_tcp_connection(
                 Ok(0) | Err(_) => break,
                 Ok(n) => n,
             };
-            match s_up.admit_and_shape(n).await {
+            match s_up.admit_and_shape_dir(n, ProxyDirection::ClientToTarget).await {
                 PacketDecision::Forward { delay, wire_bytes } => {
                     if !delay.is_zero() {
                         tokio::time::sleep(delay).await;
@@ -420,7 +538,7 @@ async fn handle_tcp_connection(
                 Ok(0) | Err(_) => break,
                 Ok(n) => n,
             };
-            match shaper.admit_and_shape(n).await {
+            match shaper.admit_and_shape_dir(n, ProxyDirection::TargetToClient).await {
                 PacketDecision::Forward { delay, wire_bytes } => {
                     if !delay.is_zero() {
                         tokio::time::sleep(delay).await;
@@ -470,7 +588,7 @@ pub async fn serve_udp_socket(
                     let sh = Arc::clone(&shaper_down);
                     let tx = Arc::clone(&down_tx);
                     tokio::spawn(async move {
-                        if let PacketDecision::Forward { delay, wire_bytes } = sh.admit_and_shape(rn).await {
+                        if let PacketDecision::Forward { delay, wire_bytes } = sh.admit_and_shape_dir(rn, ProxyDirection::TargetToClient).await {
                             if !delay.is_zero() {
                                 tokio::time::sleep(delay).await;
                             }
@@ -485,7 +603,7 @@ pub async fn serve_udp_socket(
 
         let sh = Arc::clone(&shaper);
         tokio::spawn(async move {
-            if let PacketDecision::Forward { delay, wire_bytes } = sh.admit_and_shape(n).await {
+            if let PacketDecision::Forward { delay, wire_bytes } = sh.admit_and_shape_dir(n, ProxyDirection::ClientToTarget).await {
                 if !delay.is_zero() {
                     tokio::time::sleep(delay).await;
                 }
@@ -500,6 +618,7 @@ async fn run_udp_proxy(
     listen_addr: &str,
     target_addr: &str,
     shaper: Arc<LinkShaper>,
+    duration_secs: Option<u64>,
 ) -> Result<(), String> {
     let listener = Arc::new(
         UdpSocket::bind(listen_addr)
@@ -514,11 +633,15 @@ async fn run_udp_proxy(
             st.profile.max_payload_bytes, shaper.seed
         );
     }
-    eprintln!("[gardawg udp proxy] Press Ctrl-C to stop and print deterministic JSON summary.");
+    if let Some(secs) = duration_secs {
+        eprintln!("[gardawg udp proxy] Running for {secs}s (or press Ctrl-C) to stop and print JSON summary.");
+    } else {
+        eprintln!("[gardawg udp proxy] Press Ctrl-C to stop and print deterministic JSON summary.");
+    }
 
     let tgt = target_addr.to_string();
     tokio::select! {
-        _ = tokio::signal::ctrl_c() => {
+        _ = wait_stop_signal(duration_secs) => {
             let summary = shaper.summary().await;
             println!("{}", serde_json::to_string_pretty(&summary).unwrap_or_default());
         }
@@ -527,5 +650,29 @@ async fn run_udp_proxy(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::physics::get_profile;
+
+    #[tokio::test]
+    async fn proxy_tracks_directional_counts_deterministically() {
+        let prof = get_profile("lora-sf12").unwrap();
+        let shaper = LinkShaper::new(ProxyTransport::Udp, prof, 42);
+        for _ in 0..5 {
+            let _ = shaper.admit_and_shape_dir(24, ProxyDirection::ClientToTarget).await;
+        }
+        for _ in 0..3 {
+            let _ = shaper.admit_and_shape_dir(24, ProxyDirection::TargetToClient).await;
+        }
+        let s = shaper.summary().await;
+        assert_eq!(s.packets_in, 8);
+        assert_eq!(s.client_to_target_packets_in, 5);
+        assert_eq!(s.target_to_client_packets_in, 3);
+        assert_eq!(s.queue_drops, s.client_to_target_queue_drops + s.target_to_client_queue_drops);
+        assert_eq!(s.ber_drops, s.client_to_target_ber_drops + s.target_to_client_ber_drops);
+    }
 }
 

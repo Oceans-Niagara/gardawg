@@ -119,6 +119,14 @@ pub struct SweepSummary {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkippedGate {
+    pub id: String,
+    pub min_bytes: usize,
+    pub actual_bytes: usize,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Report {
     pub schema_version: String,
     pub input_len: usize,
@@ -132,6 +140,8 @@ pub struct Report {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sweep: Option<SweepSummary>,
     pub gates: Vec<GateResult>,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub skipped_gates: Vec<SkippedGate>,
     pub signatures: Vec<Signature>,
 }
 
@@ -151,6 +161,12 @@ impl Report {
 pub struct DiffReport {
     pub len_compared: usize,
     pub nmi: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_a_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_b_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub xor_sha256: Option<String>,
     pub xor_report: Report,
 }
 
@@ -235,10 +251,9 @@ const DFT_MAX_BITS: usize = 1 << 18;
 /// Max leading bits analyzed by the 1D Fisher peak-bin check in the stride sweep.
 const FISHER_MAX_BITS: usize = 1 << 16;
 
-/// Leading bits an FFT-based gate analyzes: largest power of two <= n_bits, capped at `cap`.
-fn fft_window_bits(n_bits: usize, cap: usize) -> usize {
-    if n_bits == 0 { return 0; }
-    (1usize << (usize::BITS - 1 - n_bits.leading_zeros())).min(cap)
+/// Bits analyzed by an arbitrary-length FFT gate (capped at `cap`).
+fn fft_span_bits(n_bits: usize, cap: usize) -> usize {
+    n_bits.min(cap)
 }
 
 fn erfc(x: f64) -> f64 {
@@ -317,6 +332,57 @@ fn igamc(a: f64, x: f64) -> f64 {
             }
         }
         ((-x + a * x.ln() - gln).exp() * h).clamp(0.0, 1.0)
+    }
+}
+
+/// Arbitrary-length complex DFT via Bluestein's chirp z-transform (WASM-safe, O(N log N)).
+fn fft_arbitrary(buf: &mut [(f64, f64)]) {
+    let n = buf.len();
+    if n <= 1 {
+        return;
+    }
+    if n.is_power_of_two() {
+        fft_in_place(buf);
+        return;
+    }
+    let m = (2 * n - 1).next_power_of_two();
+    let two_n = 2 * (n as u64);
+
+    let mut chirp = Vec::with_capacity(n);
+    for k in 0..n {
+        let kk = ((k as u64) * (k as u64)) % two_n;
+        let ang = -PI * (kk as f64) / (n as f64);
+        let (s, c) = ang.sin_cos();
+        chirp.push((c, s));
+    }
+
+    let mut a = vec![(0.0, 0.0); m];
+    let mut b = vec![(0.0, 0.0); m];
+    b[0] = (1.0, 0.0);
+    for k in 0..n {
+        let (xr, xi) = buf[k];
+        let (wr, wi) = chirp[k];
+        a[k] = (xr * wr - xi * wi, xr * wi + xi * wr);
+        if k > 0 {
+            let conj = (wr, -wi);
+            b[k] = conj;
+            b[m - k] = conj;
+        }
+    }
+
+    fft_in_place(&mut a);
+    fft_in_place(&mut b);
+    for i in 0..m {
+        let (ar, ai) = a[i];
+        let (br, bi) = b[i];
+        a[i] = (ar * br - ai * bi, -(ar * bi + ai * br));
+    }
+    fft_in_place(&mut a);
+    let inv_m = 1.0 / (m as f64);
+    for k in 0..n {
+        let (cr, ci) = (a[k].0 * inv_m, -a[k].1 * inv_m);
+        let (wr, wi) = chirp[k];
+        buf[k] = (cr * wr - ci * wi, cr * wi + ci * wr);
     }
 }
 
@@ -425,6 +491,478 @@ pub fn collision_min_entropy_per_bit(data: &[u8]) -> f64 {
     }
 }
 
+/// SP 800-90B 6.3.5 t-Tuple Min-Entropy estimate, bits per byte.
+/// Returns `None` if no byte appears at least 35 times (sample too small for Q >= 35).
+pub fn t_tuple_min_entropy_bpb(data: &[u8]) -> Option<f64> {
+    use std::collections::HashMap;
+    let l = data.len();
+    if l < 35 {
+        return None;
+    }
+    let mut best_h = f64::INFINITY;
+    let max_t = 16usize.min(l / 2);
+    for t in 1..=max_t {
+        let q_max = if t == 1 {
+            let mut counts = [0usize; 256];
+            for &b in data {
+                counts[b as usize] += 1;
+            }
+            *counts.iter().max().unwrap_or(&0)
+        } else {
+            let mut counts: HashMap<&[u8], usize> = HashMap::new();
+            for win in data.windows(t) {
+                *counts.entry(win).or_insert(0) += 1;
+            }
+            counts.values().copied().max().unwrap_or(0)
+        };
+        if q_max < 35 {
+            break;
+        }
+        let denom = (l - t + 1) as f64;
+        let p_max = (q_max as f64) / denom;
+        let p_hat = p_max.powf(1.0 / (t as f64));
+        let p_u = (p_hat + 2.576 * (p_hat * (1.0 - p_hat) / (denom - 1.0).max(1.0)).sqrt()).min(1.0);
+        let mut h = -p_u.log2(); if h == 0.0 { h = 0.0; }
+        if h < best_h {
+            best_h = h;
+        }
+    }
+    best_h.is_finite().then_some(best_h.clamp(0.0, 8.0))
+}
+
+fn build_sa_and_lcp(data: &[u8]) -> (Vec<usize>, Vec<usize>) {
+    let n = data.len();
+    if n == 0 {
+        return (Vec::new(), Vec::new());
+    }
+    let mut sa: Vec<usize> = (0..n).collect();
+    let mut rk: Vec<i32> = data.iter().map(|&b| b as i32).collect();
+    let mut tmp = vec![0i32; n];
+    let mut k = 1usize;
+    while k < n {
+        sa.sort_unstable_by(|&a, &b| {
+            let ra = rk[a];
+            let rb = rk[b];
+            if ra != rb {
+                return ra.cmp(&rb);
+            }
+            let rka = if a + k < n { rk[a + k] } else { -1 };
+            let rkb = if b + k < n { rk[b + k] } else { -1 };
+            rka.cmp(&rkb)
+        });
+        tmp[sa[0]] = 0;
+        for i in 1..n {
+            let prev = sa[i - 1];
+            let cur = sa[i];
+            let diff = rk[prev] != rk[cur]
+                || (if prev + k < n { rk[prev + k] } else { -1 })
+                    != (if cur + k < n { rk[cur + k] } else { -1 });
+            tmp[cur] = tmp[prev] + if diff { 1 } else { 0 };
+        }
+        rk.copy_from_slice(&tmp);
+        if rk[sa[n - 1]] == (n as i32) - 1 {
+            break;
+        }
+        k <<= 1;
+    }
+
+    let mut inv = vec![0usize; n];
+    for (idx, &pos) in sa.iter().enumerate() {
+        inv[pos] = idx;
+    }
+    let mut lcp = vec![0usize; n];
+    let mut h = 0usize;
+    for i in 0..n {
+        let r = inv[i];
+        if r == 0 {
+            h = 0;
+            continue;
+        }
+        let j = sa[r - 1];
+        while i + h < n && j + h < n && data[i + h] == data[j + h] {
+            h += 1;
+        }
+        lcp[r] = h;
+        if h > 0 {
+            h -= 1;
+        }
+    }
+    (sa, lcp)
+}
+
+/// SP 800-90B 6.3.6 Longest Repeated Substring (LRS) Min-Entropy estimate, bits per byte.
+pub fn lrs_min_entropy_bpb(data: &[u8]) -> Option<f64> {
+    use std::collections::HashMap;
+    if data.len() < 1024 {
+        return None;
+    }
+    let slice = if data.len() > 262_144 { &data[..262_144] } else { data };
+    let l = slice.len();
+
+    // Find u: smallest t >= 1 with Q[t] < 35
+    let mut u = 1usize;
+    loop {
+        let q_max = if u == 1 {
+            let mut counts = [0usize; 256];
+            for &b in slice {
+                counts[b as usize] += 1;
+            }
+            *counts.iter().max().unwrap_or(&0)
+        } else {
+            let mut counts: HashMap<&[u8], usize> = HashMap::new();
+            for win in slice.windows(u) {
+                *counts.entry(win).or_insert(0) += 1;
+            }
+            counts.values().copied().max().unwrap_or(0)
+        };
+        if q_max < 35 || u >= 16 {
+            break;
+        }
+        u += 1;
+    }
+
+    let (_sa, lcp) = build_sa_and_lcp(slice);
+    let v = lcp.iter().copied().max().unwrap_or(0);
+    if v < u || v == 0 {
+        return None;
+    }
+
+    let mut best_h = f64::INFINITY;
+    let max_span = (u + 16).min(v);
+    let mut ts: Vec<usize> = (u..=max_span).collect();
+    if v > max_span {
+        ts.push(v);
+    }
+
+    for t in ts {
+        let mut w_t = 0.0f64;
+        let mut run = 1usize;
+        for &val in lcp.iter().skip(1) {
+            if val >= t {
+                run += 1;
+            } else {
+                if run >= 2 {
+                    let rf = run as f64;
+                    w_t += rf * (rf - 1.0) * 0.5;
+                }
+                run = 1;
+            }
+        }
+        if run >= 2 {
+            let rf = run as f64;
+            w_t += rf * (rf - 1.0) * 0.5;
+        }
+        if w_t <= 0.0 {
+            continue;
+        }
+        let m = (l - t + 1) as f64;
+        let pairs = m * (m - 1.0) * 0.5;
+        let p_t = (w_t / pairs).min(1.0);
+        let p_hat = p_t.powf(1.0 / (t as f64));
+        let p_u = (p_hat + 2.576 * (p_hat * (1.0 - p_hat) / (m - 1.0).max(1.0)).sqrt()).min(1.0);
+        let mut h = -p_u.log2(); if h == 0.0 { h = 0.0; }
+        if h < best_h {
+            best_h = h;
+        }
+    }
+    best_h.is_finite().then_some(best_h.clamp(0.0, 8.0))
+}
+
+fn maurer_g(z: f64, d: usize, v: usize) -> f64 {
+    let q = 1.0 - z;
+    let mut prefix = 0.0f64;
+    let mut q_pow = 1.0f64; // q^(u-1)
+    for u in 1..=d {
+        if u > 1 {
+            prefix += (u as f64).log2() * z * q_pow;
+        }
+        q_pow *= q;
+    }
+    let mut sum_t = 0.0f64;
+    for t in (d + 1)..=(d + v) {
+        let log_t = (t as f64).log2();
+        sum_t += prefix + log_t * q_pow;
+        prefix += log_t * z * q_pow;
+        q_pow *= q;
+    }
+    sum_t / (v as f64)
+}
+
+/// SP 800-90B 6.3.4 Compression (Maurer) Min-Entropy estimate, bits per byte.
+/// Uses 6-bit blocks with d = 1000 init blocks; returns `None` if fewer than 2000 6-bit blocks (1,500 B).
+pub fn compression_min_entropy_bpb(data: &[u8]) -> Option<f64> {
+    let n_bits = data.len() * 8;
+    let b = 6usize;
+    let d = 1000usize;
+    let total_blocks = n_bits / b;
+    if total_blocks < d + 1000 {
+        return None;
+    }
+    let v = total_blocks - d;
+    let mut dict = [0usize; 64];
+    for idx in 0..d {
+        let mut sym = 0usize;
+        let base = idx * b;
+        for j in 0..b {
+            sym = (sym << 1) | (bit_at(data, base + j) as usize);
+        }
+        dict[sym] = idx + 1;
+    }
+    let mut sum_x = 0.0f64;
+    let mut sum_x2 = 0.0f64;
+    for idx in d..total_blocks {
+        let mut sym = 0usize;
+        let base = idx * b;
+        for j in 0..b {
+            sym = (sym << 1) | (bit_at(data, base + j) as usize);
+        }
+        let pos = idx + 1;
+        let dist = pos - dict[sym];
+        dict[sym] = pos;
+        let x = (dist as f64).log2();
+        sum_x += x;
+        sum_x2 += x * x;
+    }
+    let vf = v as f64;
+    let mean = sum_x / vf;
+    let var = ((sum_x2 - sum_x * mean) / (vf - 1.0)).max(0.0);
+    let x_prime = mean - 2.576 * (var / vf).sqrt();
+
+    let eval_g = |p: f64| -> f64 {
+        let q = (1.0 - p) / 63.0;
+        p * maurer_g(p, d, v) + 63.0 * q * maurer_g(q, d, v)
+    };
+    let g_min = eval_g(1.0 / 64.0);
+    if x_prime >= g_min {
+        return Some(8.0);
+    }
+    let mut lo = 1.0 / 64.0;
+    let mut hi = 1.0 - 1e-12;
+    for _ in 0..40 {
+        let mid = 0.5 * (lo + hi);
+        if eval_g(mid) > x_prime {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let p_est = 0.5 * (lo + hi);
+    Some((-p_est.log2() * (8.0 / (b as f64))).clamp(0.0, 8.0))
+}
+
+fn prediction_min_entropy_bpb(correct: usize, total: usize, max_run: usize) -> f64 {
+    if total < 2 {
+        return 0.0;
+    }
+    let nf = total as f64;
+    let p_glob = (correct as f64) / nf;
+    let p_glob_u = if p_glob <= 0.0 {
+        1.0 - 0.01f64.powf(1.0 / nf)
+    } else {
+        (p_glob + 2.576 * (p_glob * (1.0 - p_glob) / (nf - 1.0)).sqrt()).min(1.0)
+    };
+
+    // Local prediction bound from longest run of consecutive correct predictions (SP 800-90B 6.3.7-6.3.10)
+    let r = (max_run + 1) as f64;
+    let prob_no_run = |p: f64| -> f64 {
+        let q = 1.0 - p;
+        let pr = p.powf(r);
+        let mut x = 1.0f64;
+        for _ in 0..10 {
+            x = (1.0 + q * pr * x.powf(r + 1.0)).min(1e12);
+        }
+        let denom = (r + 1.0 - r * x) * q;
+        if denom.abs() < 1e-15 {
+            return 0.0;
+        }
+        ((1.0 - p * x) / (denom * x.powf(nf + 1.0))).clamp(0.0, 1.0)
+    };
+    let mut lo = 0.0f64;
+    let mut hi = 1.0 - 1e-12;
+    for _ in 0..40 {
+        let mid = 0.5 * (lo + hi);
+        if prob_no_run(mid) > 0.99 {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let p_loc = 0.5 * (lo + hi);
+    let p_max = p_glob_u.max(p_loc).clamp(1.0 / 256.0, 1.0);
+    (-p_max.log2()).clamp(0.0, 8.0)
+}
+
+#[inline]
+fn fnv1a_step(h: u64, b: u8) -> u64 {
+    (h ^ (b as u64)).wrapping_mul(1099511628211)
+}
+
+/// SP 800-90B 6.3.9 MultiMMC Prediction Min-Entropy estimate (byte symbols, D = 16), bits per byte.
+pub fn multi_mmc_min_entropy_bpb(data: &[u8]) -> Option<f64> {
+    use std::collections::HashMap;
+    if data.len() < 1024 {
+        return None;
+    }
+    const D: usize = 16;
+    const MAX_ENTRIES: usize = 100_000;
+    let n = data.len();
+    let mut counts: Vec<HashMap<(u64, u8), u32>> = (0..D).map(|_| HashMap::new()).collect();
+    let mut best: Vec<HashMap<u64, (u8, u32)>> = (0..D).map(|_| HashMap::new()).collect();
+    let mut scoreboard = [0usize; D];
+    let mut total_entries = 0usize;
+
+    let mut correct = 0usize;
+    let mut cur_run = 0usize;
+    let mut max_run = 0usize;
+    let mut winner = 0usize;
+    let mut total_preds = 0usize;
+
+    for i in 1..n {
+        let actual = data[i];
+        let mut pred_sym = None;
+        if let Some(&(s, _)) = best[winner].get(&{
+            let mut h = 14695981039346656037u64;
+            let len = winner + 1;
+            if i >= len {
+                for k in 1..=len {
+                    h = fnv1a_step(h, data[i - k]);
+                }
+                h
+            } else {
+                0
+            }
+        }) {
+            if i >= winner + 1 {
+                pred_sym = Some(s);
+            }
+        }
+        total_preds += 1;
+        if pred_sym == Some(actual) {
+            correct += 1;
+            cur_run += 1;
+            if cur_run > max_run {
+                max_run = cur_run;
+            }
+        } else {
+            cur_run = 0;
+        }
+
+        let mut h = 14695981039346656037u64;
+        for d in 0..D {
+            let len = d + 1;
+            if i < len {
+                break;
+            }
+            h = fnv1a_step(h, data[i - len]);
+            if let Some(&(ps, _)) = best[d].get(&h) {
+                if ps == actual {
+                    scoreboard[d] += 1;
+                    if scoreboard[d] >= scoreboard[winner] {
+                        winner = d;
+                    }
+                }
+            }
+            if total_entries < MAX_ENTRIES || counts[d].contains_key(&(h, actual)) {
+                let is_new = !counts[d].contains_key(&(h, actual));
+                let e = counts[d].entry((h, actual)).or_insert(0);
+                *e += 1;
+                if is_new {
+                    total_entries += 1;
+                }
+                let val = *e;
+                match best[d].get_mut(&h) {
+                    Some(slot) => {
+                        if val > slot.1 {
+                            *slot = (actual, val);
+                        }
+                    }
+                    None => {
+                        best[d].insert(h, (actual, val));
+                    }
+                }
+            }
+        }
+    }
+
+    Some(prediction_min_entropy_bpb(correct, total_preds, max_run))
+}
+
+/// SP 800-90B 6.3.10 LZ78Y Prediction Min-Entropy estimate (byte symbols, B = 16), bits per byte.
+pub fn lz78y_min_entropy_bpb(data: &[u8]) -> Option<f64> {
+    use std::collections::HashMap;
+    if data.len() < 1024 {
+        return None;
+    }
+    const B: usize = 16;
+    const MAX_DICT: usize = 65_536;
+    let n = data.len();
+    let mut counts: HashMap<(u64, u8), u32> = HashMap::new();
+    let mut best: HashMap<u64, (u8, u32)> = HashMap::new();
+    let mut dict_size = 0usize;
+
+    let mut correct = 0usize;
+    let mut cur_run = 0usize;
+    let mut max_run = 0usize;
+    let mut total_preds = 0usize;
+
+    for i in (B + 1)..n {
+        let actual = data[i];
+        let mut best_pred: Option<(u8, u32)> = None;
+        let mut hashes = [0u64; B];
+        let mut h = 14695981039346656037u64;
+        for len in 1..=B {
+            h = fnv1a_step(h, data[i - len]);
+            h = fnv1a_step(h, len as u8);
+            hashes[len - 1] = h;
+            if let Some(&(sym, cnt)) = best.get(&h) {
+                if best_pred.map(|(_, bc)| cnt > bc).unwrap_or(true) {
+                    best_pred = Some((sym, cnt));
+                }
+            }
+        }
+
+        total_preds += 1;
+        if best_pred.map(|(s, _)| s) == Some(actual) {
+            correct += 1;
+            cur_run += 1;
+            if cur_run > max_run {
+                max_run = cur_run;
+            }
+        } else {
+            cur_run = 0;
+        }
+
+        let mut added = false;
+        for len in 1..=B {
+            let ph = hashes[len - 1];
+            let has_prefix = best.contains_key(&ph);
+            if has_prefix {
+                let is_new = !counts.contains_key(&(ph, actual));
+                if !is_new || dict_size < MAX_DICT {
+                    let e = counts.entry((ph, actual)).or_insert(0);
+                    *e += 1;
+                    if is_new {
+                        dict_size += 1;
+                    }
+                    let val = *e;
+                    if let Some(slot) = best.get_mut(&ph) {
+                        if val > slot.1 {
+                            *slot = (actual, val);
+                        }
+                    }
+                }
+            } else if !added && dict_size < MAX_DICT {
+                counts.insert((ph, actual), 1);
+                best.insert(ph, (actual, 1));
+                dict_size += 1;
+                added = true;
+            }
+        }
+    }
+
+    Some(prediction_min_entropy_bpb(correct, total_preds, max_run))
+}
+
 // --- SP 800-22 Core Statistical Tests ---
 
 /// SP 800-22 2.1 Frequency (Monobit) p-value.
@@ -531,15 +1069,15 @@ pub fn longest_run_p(data: &[u8]) -> f64 {
 pub fn dft_p(data: &[u8]) -> f64 {
     let n_bits = data.len() * 8;
     if n_bits < 128 { return 0.0; }
-    let pow2 = fft_window_bits(n_bits, DFT_MAX_BITS);
-    let mut buf: Vec<(f64, f64)> = (0..pow2)
+    let n_fft = fft_span_bits(n_bits, DFT_MAX_BITS) & !1;
+    let mut buf: Vec<(f64, f64)> = (0..n_fft)
         .map(|i| (if bit_at(data, i) == 1 { 1.0 } else { -1.0 }, 0.0))
         .collect();
-    fft_in_place(&mut buf);
+    fft_arbitrary(&mut buf);
 
-    let mf = pow2 as f64;
+    let mf = n_fft as f64;
     let thresh = (2.995732274 * mf).sqrt();
-    let half = pow2 / 2;
+    let half = n_fft / 2;
     let mut n1 = 0usize;
     for &(re, im) in &buf[..half] {
         if (re * re + im * im).sqrt() < thresh {
@@ -623,16 +1161,16 @@ pub fn spectral_peak_sweep(data: &[u8]) -> SweepSummary {
 
     // Also include 1D FFT Fisher's g peak-bin check (size-dependent bound ln(K/alpha)).
     if n_bits >= 256 {
-        let pow2 = fft_window_bits(n_bits, FISHER_MAX_BITS);
-        let mut buf: Vec<(f64, f64)> = (0..pow2)
+        let n_fft = fft_span_bits(n_bits, FISHER_MAX_BITS);
+        let mut buf: Vec<(f64, f64)> = (0..n_fft)
             .map(|i| (if bit_at(data, i) == 1 { 1.0 } else { -1.0 }, 0.0))
             .collect();
-        fft_in_place(&mut buf);
-        let k_bins = (pow2 / 2).saturating_sub(1);
+        fft_arbitrary(&mut buf);
+        let k_bins = (n_fft / 2).saturating_sub(1);
         if k_bins > 0 {
             let mut sum_p = 0.0;
             let mut max_p = 0.0f64;
-            for &(re, im) in &buf[1..(pow2 / 2)] {
+            for &(re, im) in &buf[1..(n_fft / 2)] {
                 let pwr = re * re + im * im;
                 sum_p += pwr;
                 if pwr > max_p { max_p = pwr; }
@@ -644,7 +1182,7 @@ pub fn spectral_peak_sweep(data: &[u8]) -> SweepSummary {
             } else {
                 (0.0, 0.0)
             };
-            strides.push(pow2);
+            strides.push(n_fft);
             raw_p.push(p_fft);
             snrs.push(snr);
         }
@@ -718,11 +1256,61 @@ pub fn lag_autocorr_sweep(data: &[u8]) -> (usize, f64, f64) {
     (lags[best], corrs[best], adj[best])
 }
 
-/// Normalized Mutual Information between two byte streams (nibble-level for >= 1KB, bit-level otherwise).
+fn windowed_bitplane_max_nmi(a: &[u8], b: &[u8]) -> f64 {
+    let n = a.len().min(b.len());
+    if n < 256 {
+        return 0.0;
+    }
+    let win = 256usize;
+    let step = 128usize;
+    let mut max_nmi = 0.0f64;
+    let mut start = 0usize;
+    while start + win <= n {
+        let sa = &a[start..start + win];
+        let sb = &b[start..start + win];
+        let total = win as f64;
+        for bit in 0..8usize {
+            let mut joint = [[0u64; 2]; 2];
+            let mut ca = [0u64; 2];
+            let mut cb = [0u64; 2];
+            for i in 0..win {
+                let x = ((sa[i] >> bit) & 1) as usize;
+                let y = ((sb[i] >> bit) & 1) as usize;
+                joint[x][y] += 1;
+                ca[x] += 1;
+                cb[y] += 1;
+            }
+            let ha: f64 = ca.iter().filter(|&&c| c > 0).map(|&c| { let p = c as f64 / total; -p * p.log2() }).sum();
+            let hb: f64 = cb.iter().filter(|&&c| c > 0).map(|&c| { let p = c as f64 / total; -p * p.log2() }).sum();
+            if ha + hb > 0.0 {
+                let mut mi = 0.0;
+                for x in 0..2 {
+                    for y in 0..2 {
+                        let c = joint[x][y];
+                        if c > 0 {
+                            let pxy = c as f64 / total;
+                            let px = ca[x] as f64 / total;
+                            let py = cb[y] as f64 / total;
+                            mi += pxy * (pxy / (px * py)).log2();
+                        }
+                    }
+                }
+                let nmi = (2.0 * mi / (ha + hb)).clamp(0.0, 1.0);
+                if nmi > max_nmi {
+                    max_nmi = nmi;
+                }
+            }
+        }
+        start += step;
+    }
+    max_nmi
+}
+
+/// Normalized Mutual Information between two byte streams (max of global NMI and windowed bit-plane NMI).
 pub fn normalized_mutual_info(a: &[u8], b: &[u8]) -> f64 {
     let n = a.len().min(b.len());
     if n < 2 { return 0.0; }
-    if n >= 1024 {
+    let global = if n >= 1024 {
         let mut joint = [[0u64; 16]; 16];
         let mut ca = [0u64; 16];
         let mut cb = [0u64; 16];
@@ -781,7 +1369,8 @@ pub fn normalized_mutual_info(a: &[u8], b: &[u8]) -> f64 {
             }
         }
         (2.0 * mi / (ha + hb)).clamp(0.0, 1.0)
-    }
+    };
+    global.max(windowed_bitplane_max_nmi(a, b))
 }
 
 pub fn audit(data: &[u8]) -> Report {
@@ -824,11 +1413,20 @@ pub fn audit_with_policy(data: &[u8], policy: AuditPolicy) -> Report {
             pq_margin_bits: None,
             sweep: None,
             gates,
+            skipped_gates: vec![
+                SkippedGate { id: "nist90b.collision".into(), min_bytes: 125_000, actual_bytes: data.len(), reason: "requires >= 125,000 B (Large tier)".into() },
+                SkippedGate { id: "nist90b.t_tuple".into(), min_bytes: 1_024, actual_bytes: data.len(), reason: "requires >= 64 B and Q >= 35 repeated tuples".into() },
+                SkippedGate { id: "nist90b.lrs".into(), min_bytes: 1_024, actual_bytes: data.len(), reason: "requires >= 1,024 B".into() },
+                SkippedGate { id: "nist90b.compression".into(), min_bytes: 1_500, actual_bytes: data.len(), reason: "requires >= 1,500 B (2,000 6-bit blocks)".into() },
+                SkippedGate { id: "nist90b.multi_mmc".into(), min_bytes: 1_024, actual_bytes: data.len(), reason: "requires >= 1,024 B".into() },
+                SkippedGate { id: "nist90b.lz78y".into(), min_bytes: 1_024, actual_bytes: data.len(), reason: "requires >= 1,024 B".into() },
+            ],
             signatures: Vec::new(),
         };
     }
 
     // 2. SP 800-90B Min-Entropy
+    let mut skipped_gates: Vec<SkippedGate> = Vec::new();
     let h_mcv = mcv_min_entropy(data);
     let th = match tier {
         Tier::Tiny => 0.0,
@@ -845,14 +1443,94 @@ pub fn audit_with_policy(data: &[u8], policy: AuditPolicy) -> Report {
     };
     gates.push(gate("nist90b.mcv", mcv_v, h_mcv, th, None, "min-entropy bits/byte (MCV estimator)"));
 
-    let h_eff_bpb = if tier == Tier::Large {
+    let mut h_eff_bpb = h_mcv;
+    if tier == Tier::Large {
         let h_col_bpb = collision_min_entropy_per_bit(data) * 8.0;
         let cv = if h_col_bpb >= params.collision_min { Verdict::Pass } else { Verdict::Fail };
         gates.push(gate("nist90b.collision", cv, h_col_bpb, params.collision_min, None, "binary collision min-entropy bits/byte"));
-        h_mcv.min(h_col_bpb)
+        h_eff_bpb = h_eff_bpb.min(h_col_bpb);
     } else {
-        h_mcv
+        skipped_gates.push(SkippedGate {
+            id: "nist90b.collision".into(),
+            min_bytes: 125_000,
+            actual_bytes: data.len(),
+            reason: "requires >= 125,000 B (1M bits) for stable SP 800-90B binary collision bound".into(),
+        });
+    }
+
+    let est_th = match tier {
+        Tier::Large => (params.collision_min - 0.5).max(3.5),
+        Tier::Medium => (params.mcv_medium - 0.5).max(2.0),
+        _ => params.mcv_small,
     };
+    if let Some(h_tt) = t_tuple_min_entropy_bpb(data) {
+        let v = if h_tt >= est_th { Verdict::Pass } else { Verdict::Fail };
+        gates.push(gate("nist90b.t_tuple", v, h_tt, est_th, None, "t-Tuple min-entropy bits/byte (SP 800-90B 6.3.5)"));
+        h_eff_bpb = h_eff_bpb.min(h_tt);
+    } else {
+        skipped_gates.push(SkippedGate {
+            id: "nist90b.t_tuple".into(),
+            min_bytes: 16_384,
+            actual_bytes: data.len(),
+            reason: "no symbol reached Q >= 35 occurrences at this sample size".into(),
+        });
+    }
+
+    if let Some(h_lrs) = lrs_min_entropy_bpb(data) {
+        let lrs_th = (est_th - 0.5).max(2.0);
+        let v = if h_lrs >= lrs_th { Verdict::Pass } else { Verdict::Fail };
+        gates.push(gate("nist90b.lrs", v, h_lrs, lrs_th, None, "LRS min-entropy bits/byte (SP 800-90B 6.3.6)"));
+        h_eff_bpb = h_eff_bpb.min(h_lrs);
+    } else {
+        skipped_gates.push(SkippedGate {
+            id: "nist90b.lrs".into(),
+            min_bytes: 16_384,
+            actual_bytes: data.len(),
+            reason: "requires >= 1,024 B and repeated tuples above Q < 35 threshold".into(),
+        });
+    }
+
+    if tier == Tier::Large {
+        if let Some(h_comp) = compression_min_entropy_bpb(data) {
+            let comp_th = (params.collision_min - 1.0).max(3.5);
+            let v = if h_comp >= comp_th { Verdict::Pass } else { Verdict::Fail };
+            gates.push(gate("nist90b.compression", v, h_comp, comp_th, None, "Maurer compression min-entropy bits/byte (SP 800-90B 6.3.4)"));
+            h_eff_bpb = h_eff_bpb.min(h_comp);
+        }
+    } else {
+        skipped_gates.push(SkippedGate {
+            id: "nist90b.compression".into(),
+            min_bytes: 125_000,
+            actual_bytes: data.len(),
+            reason: "gated at >= 125,000 B (requires >= 1,500 B for d=1000 init + 1000 test blocks)".into(),
+        });
+    }
+
+    if let Some(h_mmc) = multi_mmc_min_entropy_bpb(data) {
+        let v = if h_mmc >= est_th { Verdict::Pass } else { Verdict::Fail };
+        gates.push(gate("nist90b.multi_mmc", v, h_mmc, est_th, None, "MultiMMC prediction min-entropy bits/byte (SP 800-90B 6.3.9)"));
+        h_eff_bpb = h_eff_bpb.min(h_mmc);
+    } else {
+        skipped_gates.push(SkippedGate {
+            id: "nist90b.multi_mmc".into(),
+            min_bytes: 1_024,
+            actual_bytes: data.len(),
+            reason: "requires >= 1,024 B".into(),
+        });
+    }
+
+    if let Some(h_lz) = lz78y_min_entropy_bpb(data) {
+        let v = if h_lz >= est_th { Verdict::Pass } else { Verdict::Fail };
+        gates.push(gate("nist90b.lz78y", v, h_lz, est_th, None, "LZ78Y prediction min-entropy bits/byte (SP 800-90B 6.3.10)"));
+        h_eff_bpb = h_eff_bpb.min(h_lz);
+    } else {
+        skipped_gates.push(SkippedGate {
+            id: "nist90b.lz78y".into(),
+            min_bytes: 1_024,
+            actual_bytes: data.len(),
+            reason: "requires >= 1,024 B".into(),
+        });
+    }
 
     // 3. SP 800-22 Battery
     let p_mono = monobit_p(data);
@@ -884,7 +1562,7 @@ pub fn audit_with_policy(data: &[u8], policy: AuditPolicy) -> Report {
     push_p(&mut gates, "nist22.runs", p_runs, sp22_adj[2], "runs test p-value");
     push_p(&mut gates, "nist22.longest_run", p_lrun, sp22_adj[3], "longest run of ones p-value");
     if has_dft {
-        let dft_win = fft_window_bits(data.len() * 8, DFT_MAX_BITS);
+        let dft_win = fft_span_bits(data.len() * 8, DFT_MAX_BITS) & !1;
         let dft_note = if dft_win < data.len() * 8 {
             format!("spectral DFT p-value (analyzes leading {} of {} bits)", dft_win, data.len() * 8)
         } else {
@@ -895,7 +1573,7 @@ pub fn audit_with_policy(data: &[u8], policy: AuditPolicy) -> Report {
 
     // 4. QFT Multi-Stride Periodicity Sweep & Lag-k Autocorrelation
     let n_bits_all = data.len() * 8;
-    let fisher_win = fft_window_bits(n_bits_all, FISHER_MAX_BITS);
+    let fisher_win = fft_span_bits(n_bits_all, FISHER_MAX_BITS);
     let stride_note = if n_bits_all >= 256 && fisher_win < n_bits_all {
         format!("worst-stride peak SNR (dB); Holm-Bonferroni p_adjusted (1D FFT peak-bin check analyzes leading {} of {} bits)", fisher_win, n_bits_all)
     } else {
@@ -920,7 +1598,7 @@ pub fn audit_with_policy(data: &[u8], policy: AuditPolicy) -> Report {
     ));
 
     let pq_margin = 0.5 * (h_eff_bpb / 8.0) * ((data.len() * 8) as f64);
-    if params.check_pq_margin {
+    let pq_margin_opt = if params.check_pq_margin {
         let mv = if pq_margin >= 128.0 { Verdict::Pass } else { Verdict::Fail };
         gates.push(gate(
             "policy.pq_margin",
@@ -928,9 +1606,12 @@ pub fn audit_with_policy(data: &[u8], policy: AuditPolicy) -> Report {
             pq_margin,
             128.0,
             None,
-            "0.5 * H_inf_per_bit * key_bits >= 128 (assumes CSPRNG seed provenance)",
+            "informational triage: 0.5 * H_inf_per_bit * key_bits >= 128 (assumes CSPRNG seed provenance)",
         ));
-    }
+        Some(pq_margin)
+    } else {
+        None
+    };
 
     Report {
         schema_version: "1".into(),
@@ -939,9 +1620,10 @@ pub fn audit_with_policy(data: &[u8], policy: AuditPolicy) -> Report {
         policy,
         tier,
         min_entropy_bpb: Some(h_eff_bpb),
-        pq_margin_bits: Some(pq_margin),
+        pq_margin_bits: pq_margin_opt,
         sweep: Some(sweep),
         gates,
+        skipped_gates,
         signatures: Vec::new(),
     }
 }
@@ -955,11 +1637,21 @@ pub fn audit_diff_with_policy(a: &[u8], b: &[u8], policy: AuditPolicy) -> DiffRe
     let xor: Vec<u8> = a[..n].iter().zip(&b[..n]).map(|(x, y)| x ^ y).collect();
     let nmi = normalized_mutual_info(&a[..n], &b[..n]);
     let mut xor_report = audit_with_policy(&xor, policy);
+    xor_report.pq_margin_bits = None;
+    xor_report.gates.retain(|g| g.id != "policy.pq_margin");
+    let xor_sha256 = xor_report.input_sha256.take();
     if n >= 64 {
         let v = if nmi > 0.15 { Verdict::Fail } else { Verdict::Pass };
         xor_report.gates.push(gate("diff.nmi", v, nmi, 0.15, None, "normalized mutual information"));
     }
-    DiffReport { len_compared: n, nmi, xor_report }
+    DiffReport {
+        len_compared: n,
+        nmi,
+        input_a_sha256: Some(sha256_hex(a)),
+        input_b_sha256: Some(sha256_hex(b)),
+        xor_sha256,
+        xor_report,
+    }
 }
 
 
@@ -1116,6 +1808,59 @@ mod tests {
         assert_eq!(r.overall(), Verdict::Pass);
         assert!(r.gates.iter().any(|g| g.id == "policy.pq_margin"));
     }
+
+    #[test]
+    fn mlkem_tail_64_bytes_are_not_truncated_by_fft() {
+        let mut buf = prng(1088);
+        for b in &mut buf[1024..] {
+            *b = 0xAA;
+        }
+        let rep = audit_with_policy(&buf, AuditPolicy::MlKemCiphertext);
+        let dft = rep.gates.iter().find(|g| g.id == "nist22.dft").unwrap();
+        assert!(!dft.note.contains("leading"), "unexpected truncation note: {}", dft.note);
+        assert_eq!(rep.pq_margin_bits, None);
+    }
+
+    #[test]
+    fn diff_uses_explicit_xor_and_input_hashes_without_pq_margin() {
+        let a = prng(512);
+        let b = prng(512);
+        let diff = audit_diff_with_policy(&a, &b, AuditPolicy::PqcKeyMaterial);
+        assert!(diff.xor_sha256.is_some());
+        assert!(diff.input_a_sha256.is_some());
+        assert!(diff.input_b_sha256.is_some());
+        assert_eq!(diff.xor_report.input_sha256, None);
+        assert_eq!(diff.xor_report.pq_margin_bits, None);
+        assert!(!diff.xor_report.gates.iter().any(|g| g.id == "policy.pq_margin"));
+    }
+
+    #[test]
+    fn nist90b_suite_catches_lcg_and_surfaces_skipped_on_small_files() {
+        // Small/Medium file surfaces skipped_gates instead of silently omitting collision
+        let med = prng(2048);
+        let rep_med = audit(&med);
+        assert_eq!(rep_med.overall(), Verdict::Pass);
+        assert!(rep_med.skipped_gates.iter().any(|s| s.id == "nist90b.collision"));
+
+        // 32-bit LCG fails overall; byte-stepped LCG is caught directly by 90B predictors
+        let mut s: u32 = 1;
+        let mut lcg32 = Vec::with_capacity(4096);
+        for _ in 0..1024 {
+            s = s.wrapping_mul(1664525).wrapping_add(1013904223);
+            lcg32.extend_from_slice(&s.to_le_bytes());
+        }
+        assert_eq!(audit(&lcg32).overall(), Verdict::Fail);
+
+        let mut b: u8 = 1;
+        let mut lcg8 = Vec::with_capacity(2048);
+        for _ in 0..2048 {
+            b = b.wrapping_mul(77).wrapping_add(53);
+            lcg8.push(b);
+        }
+        let rep_lcg8 = audit(&lcg8);
+        assert_eq!(rep_lcg8.overall(), Verdict::Fail);
+        assert!(rep_lcg8.min_entropy_bpb.unwrap_or(8.0) < 2.0, "expected low 90B min-entropy, got {:?}", rep_lcg8.min_entropy_bpb);
+    }
 }
 
 #[cfg(test)]
@@ -1173,10 +1918,31 @@ mod window_tests {
 
     #[test]
     fn fft_window_caps() {
-        assert_eq!(fft_window_bits(0, DFT_MAX_BITS), 0);
-        assert_eq!(fft_window_bits(8000, DFT_MAX_BITS), 4096);
-        assert_eq!(fft_window_bits(1 << 18, DFT_MAX_BITS), 1 << 18);
-        assert_eq!(fft_window_bits(1 << 30, DFT_MAX_BITS), 1 << 18);
-        assert_eq!(fft_window_bits(1 << 30, FISHER_MAX_BITS), 1 << 16);
+        assert_eq!(fft_span_bits(0, DFT_MAX_BITS), 0);
+        assert_eq!(fft_span_bits(8000, DFT_MAX_BITS), 8000);
+        assert_eq!(fft_span_bits(8704, FISHER_MAX_BITS), 8704);
+        assert_eq!(fft_span_bits(1 << 18, DFT_MAX_BITS), 1 << 18);
+        assert_eq!(fft_span_bits(1 << 30, DFT_MAX_BITS), 1 << 18);
+        assert_eq!(fft_span_bits(1 << 30, FISHER_MAX_BITS), 1 << 16);
+    }
+
+    #[test]
+    fn bluestein_matches_naive_dft() {
+        let input: Vec<(f64, f64)> = (0..34)
+            .map(|i| (if (i * 7 + 3) % 5 < 2 { 1.0 } else { -1.0 }, 0.0))
+            .collect();
+        let mut got = input.clone();
+        fft_arbitrary(&mut got);
+        let n = input.len() as f64;
+        for (k, &(gr, gi)) in got.iter().enumerate() {
+            let (mut er, mut ei) = (0.0, 0.0);
+            for (j, &(xr, _)) in input.iter().enumerate() {
+                let ang = -2.0 * PI * ((k * j) as f64) / n;
+                let (s, c) = ang.sin_cos();
+                er += xr * c;
+                ei += xr * s;
+            }
+            assert!((gr - er).abs() < 1e-9 && (gi - ei).abs() < 1e-9, "k={k}");
+        }
     }
 }

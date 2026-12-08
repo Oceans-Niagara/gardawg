@@ -24,7 +24,7 @@ CI is free on public repositories; private CI uses an offline-verified Ed25519 l
 * **`GR002` Missing timeouts:** `fetch`, `axios`, `reqwest`, `requests`, `httpx`, `socket.socket()`, `HTTPServer`, and C `recv`/`connect` calls without explicit timeouts.
 * **`GR004`-`GR005` Swallowed errors & stubs:** empty `catch`/`except: pass`, ignored C returns, non-atomic state writes, `todo!()`, `NotImplementedError`, and placeholder comments.
 * **`GR006`-`GR007` Security & panics:** hardcoded secrets (`sk_live_`, `AKIA`, `ghp_`, private keys), `eval`/`exec`/`shell=True`/`strcpy`, and non-test Rust `.unwrap()`.
-* **Link budgets & AST rules:** `budget` computes the Shannon ceiling, MTU fragmentation, airtime, and BER loss; `--link` adds loop-send batching, framing, and timeout checks.
+* **Link budgets & AST rules:** `budget` computes a first-order analytical estimate (Shannon ceiling, MTU fragmentation, constant-goodput airtime + base latency, and independent-bit BER loss); `--link` adds loop-send batching, framing, simple `sizeof`/array payload inference, and timeout checks. Run `gardawg rules` to list all rules.
 * **Entropy, periodicity & nonce reuse (`audit`):** clean-room NIST SP 800-90B/22 triage, QFT multi-stride sweep, lag-k autocorrelation, and XOR-collapse `--diff` (`gardawg audit --format sarif`).
 * **Chaos, verify & SARIF:** seeded TCP/UDP/HTTP impairment proxies, `gardawg verify`, and OASIS SARIF 2.1.0 output (`--format sarif`).
 
@@ -121,7 +121,7 @@ gardawg audit capture.bin --format sarif --output audit.sarif
 - **Policies:** `default`, `pqc-key-material`, `csprng-stream`, `ml-kem-ciphertext`, `rf-telemetry-trace`.
 - **Exit code:** 1 on Fail; add `--fail-on-inconclusive` to also gate inputs too small for a verdict (under 64 B).
 
-**What a verdict means:** this is statistical triage, not certification or entropy-source validation. A Pass means nothing was detected at that sample size; it cannot prove a seed is secure, because strong-generator output from a weak seed looks random. On CSPRNG output the false-fail rate measured about 1% from 64 B to 125 KB (1,000-2,000 trials per tier), and constant, repeating, biased, counter, and LCG inputs all Fail.
+**What a verdict means:** this is statistical triage, not a certified NIST SP 800-90B/22 entropy-source validation. A Pass means nothing was detected at that sample size; it cannot prove a seed is secure, because strong-generator output from a weak seed looks random. By design (`p_alpha = 0.01`, or `0.005` on `rf-telemetry-trace`), clean CSPRNG output has a ~1% family false-alarm rate from 64 B to 125 KB—treat isolated single-gate borderlines accordingly. `policy.pq_margin` is informational triage only and is omitted outside `pqc-key-material` (and on `--diff` XOR audits, which report `xor_sha256`, `input_a_sha256`, and `input_b_sha256`). Estimators skipped for insufficient sample size are listed explicitly in `skipped_gates`.
 
 **Large inputs:** the two FFT-based checks (the SP 800-22 DFT gate and the 1D peak-bin check inside the stride sweep) analyze the leading power-of-two block of bits, capped at 2^18 bits (32 KB) and 2^16 bits (8 KB) respectively. The other gates read the full input, apart from trailing partial blocks. Whenever an FFT window is shorter than the input, the gate note in the report states how many bits were analyzed.
 
@@ -192,6 +192,8 @@ List physical-layer RF/serial link profiles (`lora-sf12`, `ble-1m`, `wifi-24g-co
 - `probe_path` *(string, optional)*: HTTP path to probe through the chaos proxy (e.g., `/health`).
 - `duration_secs` *(integer, optional, default `4`)*: Duration of the smoke test in seconds.
 - `udp` *(boolean, optional, default `false`)*: Use UDP proxy mode instead of TCP/HTTP.
+
+> **Security note:** Unlike the other four read-only MCP tools, `verify_runtime` intentionally omits `readOnlyHint: true` because it executes the provided `command` in a local shell alongside the loopback proxy. Sandbox the workspace/process if exposing `gardawg mcp` to untrusted agents. (On Windows, `proxy` enables a 1 ms multimedia timer period during runs to avoid ~15.6 ms OS sleep quantization, and reports drops by direction.)
 
 
 

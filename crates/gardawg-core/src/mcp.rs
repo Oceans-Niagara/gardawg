@@ -1,5 +1,4 @@
 use crate::analyzer::{scan_workspace, ScanOptions};
-use crate::budgets::evaluate_payload_checks;
 use crate::config::GardawgConfig;
 use crate::gate::run_unified_gate;
 use crate::physics::{all_profiles, builtin_profiles, evaluate_payload, resolve_profile};
@@ -89,7 +88,7 @@ pub async fn run_mcp_stdio(workspace: PathBuf, custom_profiles: Option<PathBuf>)
                                 },
                                 "hz": {
                                     "type": "number",
-                                    "minimum": 0.0001,
+                                    "minimum": 0.001,
                                     "description": "Packet transmission rate in Hertz (packets per second, minimum 0.001 Hz)."
                                 }
                             },
@@ -122,8 +121,8 @@ pub async fn run_mcp_stdio(workspace: PathBuf, custom_profiles: Option<PathBuf>)
                                 "hz": {
                                     "type": "number",
                                     "default": 10.0,
-                                    "minimum": 0.0001,
-                                    "description": "Assumed transmit rate in Hertz used when evaluating physical-layer link rules (defaults to 10.0 Hz)."
+                                    "minimum": 0.001,
+                                    "description": "Assumed transmit rate in Hertz used when evaluating physical-layer link rules (minimum 0.001 Hz, defaults to 10.0 Hz)."
                                 },
                                 "ast_only": {
                                     "type": "boolean",
@@ -249,11 +248,18 @@ async fn handle_tool_call(
             let pid = args["profile"].as_str().unwrap_or("lora-sf12");
             let bytes = args["payload_bytes"].as_u64().unwrap_or(32) as usize;
             let hz = args["hz"].as_f64().unwrap_or(1.0);
+            if !hz.is_finite() || hz < 0.001 {
+                return Ok(json!({
+                    "isError": true,
+                    "content": [{ "type": "text", "text": "Invalid 'hz': must be a finite number >= 0.001." }]
+                }));
+            }
             match resolve_profile(pid, custom_profiles) {
                 Ok(prof) => {
                     let rep = evaluate_payload(&prof, bytes, hz);
                     let out = json!({
-                        "recommended_max_app_bytes": prof.recommended_app_payload_bytes(),
+                        "recommended_max_app_bytes": prof.max_payload_bytes,
+                        "conservative_app_bytes": prof.recommended_app_payload_bytes(),
                         "mtu_bytes": prof.max_payload_bytes,
                         "header_overhead_bytes": prof.header_overhead_bytes,
                         "report": rep
@@ -330,12 +336,17 @@ async fn handle_tool_call(
             });
 
             let payload_results = if let Some(ref prof) = resolved_profile {
-                evaluate_payload_checks(prof, &cfg.link.payload_checks)
+                crate::budgets::evaluate_payload_checks_with_limits(
+                    prof,
+                    &cfg.link.payload_checks,
+                    cfg.link.max_loss_pct,
+                    cfg.link.max_airtime_ms,
+                )
             } else {
                 vec![]
             };
-            let payload_failed = payload_results.iter().any(|p| !p.passed);
-            let passed = findings.is_empty() && !payload_failed;
+            let link_failures_count = payload_results.iter().filter(|p| !p.passed).count();
+            let passed = findings.is_empty() && link_failures_count == 0;
 
             let report = CheckReport {
                 passed,
@@ -344,13 +355,13 @@ async fn handle_tool_call(
                 profile: resolved_profile.map(|p| p.id.to_string()),
                 pedantic,
                 suppressed_by_baseline: 0,
-                findings_count: findings.len(),
+                link_failures_count,
+                findings_count: findings.len() + link_failures_count,
                 findings,
                 payload_results,
             };
 
             Ok(json!({
-                "isError": !report.passed,
                 "content": [{ "type": "text", "text": serde_json::to_string_pretty(&report).unwrap_or_default() }]
             }))
         }
@@ -380,7 +391,6 @@ async fn handle_tool_call(
             };
             match run_verify(workspace, opts).await {
                 Ok(report) => Ok(json!({
-                    "isError": !report.passed,
                     "content": [{ "type": "text", "text": serde_json::to_string_pretty(&report).unwrap_or_default() }]
                 })),
                 Err(e) => Ok(json!({
@@ -414,17 +424,13 @@ async fn handle_tool_call(
                 };
                 let pol = match crate::audit::AuditPolicy::parse(args["policy"].as_str().unwrap_or("default")) { Ok(p) => p, Err(e) => return Ok(json!({ "isError": true, "content": [{ "type": "text", "text": e }] })) };
                 let diff = crate::audit::audit_diff_with_policy(&data, &other, pol);
-                let is_err = diff.xor_report.overall() == crate::audit::Verdict::Fail;
                 Ok(json!({
-                    "isError": is_err,
                     "content": [{ "type": "text", "text": serde_json::to_string_pretty(&diff).unwrap_or_default() }]
                 }))
             } else {
                 let pol = match crate::audit::AuditPolicy::parse(args["policy"].as_str().unwrap_or("default")) { Ok(p) => p, Err(e) => return Ok(json!({ "isError": true, "content": [{ "type": "text", "text": e }] })) };
                 let rep = crate::audit::audit_with_policy(&data, pol);
-                let is_err = rep.overall() == crate::audit::Verdict::Fail;
                 Ok(json!({
-                    "isError": is_err,
                     "content": [{ "type": "text", "text": serde_json::to_string_pretty(&rep).unwrap_or_default() }]
                 }))
             }

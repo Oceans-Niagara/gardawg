@@ -1,5 +1,5 @@
 use gardawg_core::analyzer::{scan_workspace_with_hooks, ScanOptions};
-use gardawg_core::budgets::{evaluate_payload_checks, load_standalone_budgets};
+use gardawg_core::budgets::load_standalone_budgets;
 use gardawg_core::config::{self, GardawgConfig};
 use gardawg_core::physics::{all_profiles_with_hooks, evaluate_payload, resolve_profile_with_hooks};
 use gardawg_core::proxy::{self, ProxyTransport};
@@ -65,6 +65,9 @@ enum Commands {
         /// Link profile ID for [link] (built-in or from profiles.toml); implies --link
         #[arg(long)]
         link_profile: Option<String>,
+        /// Only create gardawg.toml (and budgets.toml with --link); skip AGENTS.md, .mcp.json, and opencode.json
+        #[arg(long)]
+        no_agent_files: bool,
     },
 
     /// Copy this binary (+ adjacent gardawg.lic) to a per-user bin dir and add it to your user PATH
@@ -120,6 +123,12 @@ enum Commands {
     /// List built-in (and licensed custom) RF / serial link profiles
     Profiles,
 
+    /// List all static-analysis and physical-layer rules
+    Rules {
+        #[arg(long)]
+        json: bool,
+    },
+
     /// Compute Shannon ceiling, MTU fragmentation, airtime, and BER loss for a payload
     Budget {
         #[arg(short, long, default_value = "lora-sf12")]
@@ -142,6 +151,9 @@ enum Commands {
         seed: u64,
         #[arg(long, default_value_t = false)]
         udp: bool,
+        /// Stop automatically after N seconds and emit the JSON summary
+        #[arg(long)]
+        duration: Option<u64>,
     },
 
     /// Start standalone seeded TCP/HTTP chaos proxy with deterministic exit JSON summary
@@ -281,7 +293,17 @@ async fn main() -> ExitCode {
 }
 
 async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
-    let workspace = cli.workspace.canonicalize().unwrap_or(cli.workspace);
+    let workspace = match cli.workspace.canonicalize() {
+        Ok(p) if p.is_dir() => p,
+        Ok(p) => {
+            eprintln!("error: workspace is not a directory: {}", p.display());
+            std::process::exit(2);
+        }
+        Err(e) => {
+            eprintln!("error: workspace not found: {} ({})", cli.workspace.display(), e);
+            std::process::exit(2);
+        }
+    };
     let cfg = GardawgConfig::load(&workspace, cli.config.as_deref())?;
     let hooks = OpenEditionHooks;
     let custom_profiles = cli.profiles.as_deref();
@@ -295,7 +317,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     };
 
     match command {
-        Commands::Init { force, profile, link, link_profile } => {
+        Commands::Init { force, profile, link, link_profile, no_agent_files } => {
             let cfg_path = workspace.join("gardawg.toml");
             if cfg_path.exists() && !force {
                 anyhow::bail!("{} already exists (pass --force to overwrite)", cfg_path.display());
@@ -324,7 +346,9 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 config::render_toml_for_init(name, &detected, profile, link, link_profile.as_deref()),
             )?;
             let init_cfg = GardawgConfig::load(&workspace, Some(&cfg_path))?;
-            scaffold::sync_all(&workspace, &init_cfg, force)?;
+            if !no_agent_files {
+                scaffold::sync_all(&workspace, &init_cfg, force)?;
+            }
 
             if link {
                 let bud_path = workspace.join("budgets.toml");
@@ -334,13 +358,14 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             }
 
             eprintln!(
-                "Initialized {} (profile={}, link={}, rust={}, ts={}, py={}) and synced agent configs.",
+                "Initialized {} (profile={}, link={}, rust={}, ts={}, py={}){}",
                 cfg_path.display(),
                 chosen_profile.as_str(),
                 init_cfg.link.enabled,
                 init_cfg.gate.rust,
                 init_cfg.gate.typescript,
-                init_cfg.gate.python
+                init_cfg.gate.python,
+                if no_agent_files { " (skipped agent configs)." } else { " and synced agent configs." }
             );
             if init_cfg.link.enabled {
                 eprintln!(
@@ -453,17 +478,22 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             let suppressed_by_baseline = 0usize;
 
             let payload_results = if let Some(ref prof) = resolved_profile {
-                evaluate_payload_checks(prof, &active_link.payload_checks)
+                gardawg_core::budgets::evaluate_payload_checks_with_limits(
+                    prof,
+                    &active_link.payload_checks,
+                    active_link.max_loss_pct,
+                    active_link.max_airtime_ms,
+                )
             } else {
                 vec![]
             };
-            let payload_failed = payload_results.iter().any(|p| !p.passed);
+            let link_failures_count = payload_results.iter().filter(|p| !p.passed).count();
 
             let ast_failed = findings.iter().any(|f| match cfg.project.fail_on.as_str() {
                 "warning" => matches!(f.severity, Severity::Error | Severity::Warning),
                 _ => matches!(f.severity, Severity::Error),
             });
-            let passed = !ast_failed && !payload_failed;
+            let passed = !ast_failed && link_failures_count == 0;
 
             let report = CheckReport {
                 passed,
@@ -472,7 +502,8 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 profile: resolved_profile.map(|p| p.id.to_string()),
                 pedantic,
                 suppressed_by_baseline,
-                findings_count: findings.len(),
+                link_failures_count,
+                findings_count: findings.len() + link_failures_count,
                 findings,
                 payload_results,
             };
@@ -498,12 +529,13 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 }
                 OutputFormat::Text => {
                     println!(
-                        "Gardawg Check [{}] | files={} | rules={} | profile={} | findings={} (baseline_suppressed={})",
+                        "Gardawg Check [{}] | files={} | rules={} | profile={} | findings={} (link_failures={}, baseline_suppressed={})",
                         if report.passed { "PASS" } else { "FAIL" },
                         report.files_scanned,
                         report.rules_evaluated,
                         report.profile.as_deref().unwrap_or("none"),
                         report.findings_count,
+                        report.link_failures_count,
                         report.suppressed_by_baseline
                     );
                     for p in &report.payload_results {
@@ -548,6 +580,19 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
 
+        Commands::Rules { json } => {
+            let rules = analyzer::list_rules();
+            if json {
+                println!("{}", serde_json::to_string_pretty(rules)?);
+            } else {
+                println!("Gardawg Rules ({} rules):", rules.len());
+                for r in rules {
+                    println!("  {:<30} | {:<16} | {:<18} | {}", r.id, r.category, r.languages, r.summary);
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+
         Commands::Budget { profile, bytes, hz } => {
             let prof = resolve_profile_with_hooks(&profile, custom_profiles, &hooks).map_err(|e| anyhow::anyhow!(e))?;
             let rep = evaluate_payload(&prof, bytes, hz);
@@ -555,10 +600,10 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
 
-        Commands::Proxy { listen, target, profile, seed, udp } => {
+        Commands::Proxy { listen, target, profile, seed, udp, duration } => {
             let prof = resolve_profile_with_hooks(&profile, custom_profiles, &hooks).map_err(|e| anyhow::anyhow!(e))?;
             let transport = if udp { ProxyTransport::Udp } else { ProxyTransport::Tcp };
-            proxy::run_proxy(&listen, &target, prof, seed, transport)
+            proxy::run_proxy_with_duration(&listen, &target, prof, seed, transport, duration)
                 .await
                 .map_err(|e| anyhow::anyhow!(e))?;
             Ok(ExitCode::SUCCESS)
@@ -708,24 +753,47 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     serde_json::to_string_pretty(&sarif)?
                 }
                 OutputFormat::Text => {
+                    let hash_label = if let Some(ref d) = diff_report {
+                        format!("xor_sha256={}", d.xor_sha256.as_deref().unwrap_or("-"))
+                    } else {
+                        format!("sha256={}", report.input_sha256.as_deref().unwrap_or("-"))
+                    };
                     let mut lines = vec![format!(
-                        "Gardawg Audit [{overall:?}] | len={} B | tier={:?} | sha256={}",
+                        "Gardawg Audit [{overall:?}] | len={} B | tier={:?} | {hash_label}",
                         report.input_len,
                         report.tier,
-                        report.input_sha256.as_deref().unwrap_or("-")
                     )];
                     if let Some(ref d) = diff_report {
-                        lines.push(format!("  diff_nmi={:.4} (compared {} B)", d.nmi, d.len_compared));
+                        lines.push(format!(
+                            "  diff_nmi={:.4} (compared {} B) | a_sha256={} | b_sha256={}",
+                            d.nmi,
+                            d.len_compared,
+                            d.input_a_sha256.as_deref().unwrap_or("-"),
+                            d.input_b_sha256.as_deref().unwrap_or("-"),
+                        ));
                     }
                     if let Some(h) = report.min_entropy_bpb {
-                        lines.push(format!("  min_entropy={h:.3} bits/byte | pq_margin={:.1} bits", report.pq_margin_bits.unwrap_or(0.0)));
+                        if let Some(pq) = report.pq_margin_bits {
+                            lines.push(format!("  min_entropy={h:.3} bits/byte | pq_margin={pq:.1} bits (informational)"));
+                        } else {
+                            lines.push(format!("  min_entropy={h:.3} bits/byte"));
+                        }
                     }
                     if let Some(ref s) = report.sweep {
                         lines.push(format!("  worst_stride={} bits | peak_snr={:.2} dB | p_adj={:.4}", s.worst_stride_bits, s.peak_snr_db, s.p_adjusted));
                     }
                     for g in &report.gates {
-                        let adj = g.p_adjusted.map(|p| format!(" p_adj={p:.4}")).unwrap_or_default();
-                        lines.push(format!("  [{:?}] {} metric={:.4} thresh={:.4}{adj} - {}", g.verdict, g.id, g.metric, g.threshold, g.note));
+                        if let Some(p) = g.p_adjusted {
+                            lines.push(format!("  [{:?}] {} metric={:.4} alpha={:.4} p_adj={p:.4} - {}", g.verdict, g.id, g.metric, g.threshold, g.note));
+                        } else {
+                            lines.push(format!("  [{:?}] {} metric={:.4} thresh={:.4} - {}", g.verdict, g.id, g.metric, g.threshold, g.note));
+                        }
+                    }
+                    if !report.skipped_gates.is_empty() {
+                        lines.push("  Skipped estimators (insufficient sample size):".to_string());
+                        for sg in &report.skipped_gates {
+                            lines.push(format!("    [Skipped] {} (need >= {} B, got {} B) - {}", sg.id, sg.min_bytes, sg.actual_bytes, sg.reason));
+                        }
                     }
                     lines.join("\n")
                 }
