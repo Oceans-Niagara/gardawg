@@ -445,6 +445,12 @@ pub fn analyze_source(
                 }
             }
         }
+        if lang == Lang::Cpp && !pedantic {
+            let has_fence = line_txt.as_deref().map_or(false, |l| l.contains("```"));
+            if !has_fence {
+                continue;
+            }
+        }
         push_finding(
             &mut findings,
             source,
@@ -1590,7 +1596,7 @@ fn inspect_gardawg_node(
                         Some("Configure socket receive timeout before I/O:\n```c\nstruct timeval tv = { .tv_sec = 5, .tv_usec = 0 };\nsetsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));\n```".into()),
                         None,
                     );
-                } else if base_name == "connect" && !ctx.has_c_connect_timeout_in_file {
+                } else if base_name == "connect" && !ctx.has_c_connect_timeout_in_file && !callee.contains('.') && !callee.contains("->") && (callee == "connect" || callee == "::connect") && extract_cpp_call_args(node, source).len() == 3 {
                     push_finding(
                         findings, source, lang, "GR002-MISSING-TIMEOUT-CPP", "gardawg-ast",
                         Severity::Error, "high", file_label, line, col, snippet.clone(),
@@ -1655,7 +1661,7 @@ fn inspect_gardawg_node(
                         }
                         let before = &source[win_start..node.start_byte()];
                         let len_trim = args[2].trim();
-                        let has_bounds_guard = len_compact.contains("min(")
+                        let has_bounds_guard = len_compact.contains("min(") || (len_compact.contains('?') && len_compact.contains(':'))
                             || (before.contains("sizeof(") && (before.contains('<') || before.contains("<=") || before.contains('>')))
                             || before.contains(&format!("{len_trim}<"))
                             || before.contains(&format!("{len_trim} <"))
@@ -1747,7 +1753,16 @@ fn inspect_gardawg_node(
                 if let Some(body) = node.child_by_field_name("body") {
                     if body.kind() == "compound_statement" {
                         // GR005-STUB-BODY-CPP
-                        if !is_test_or_example_path(file_label) {
+                        let is_ctor_init = (0..node.child_count())
+                            .filter_map(|i| node.child(i))
+                            .any(|c| c.kind() == "field_initializer_list");
+                        let decl_txt = node
+                            .child_by_field_name("declarator")
+                            .and_then(|d| d.utf8_text(source.as_bytes()).ok())
+                            .unwrap_or("");
+                        let is_arduino_hook = decl_txt.starts_with("loop(") || decl_txt.starts_with("setup(");
+                        let is_header = file_label.ends_with(".h") || file_label.ends_with(".hpp");
+                        if !is_test_or_example_path(file_label) && !is_ctor_init && !is_arduino_hook {
                             let stmt_cnt = cpp_compound_stmt_count(body);
                             let body_txt = body.utf8_text(source.as_bytes()).unwrap_or("");
                             let body_lower = body_txt.to_ascii_lowercase();
@@ -1758,7 +1773,7 @@ fn inspect_gardawg_node(
                                 || body_lower.contains("not implemented")
                                 || body_lower.contains("unimplemented");
                             let is_trivial_stub_ret = stmt_cnt == 1 && is_cpp_trivial_return_body(body, source);
-                            if stmt_cnt == 0 || (is_trivial_stub_ret && has_stub_marker) {
+                            if (stmt_cnt == 0 && (!is_header || has_stub_marker)) || (is_trivial_stub_ret && has_stub_marker) {
                                 push_finding(
                                     findings, source, lang, "GR005-STUB-BODY-CPP", "gardawg-ast",
                                     Severity::Warning, "medium", file_label, line, col, snippet.clone(),
@@ -2187,11 +2202,15 @@ fn missing_idempotency_nearby(src: &str, offset: usize) -> bool {
 
 fn is_radio_rf_profile(profile: &LinkProfile) -> bool {
     let id = profile.id.as_ref();
-    id.starts_with("lora-") || id.starts_with("ble-") || id.starts_with("leo-sat")
+    id.starts_with("lora-")
+        || id.starts_with("ble-")
+        || id.starts_with("leo-sat")
+        || id.starts_with("esp-now")
 }
 
 fn is_uart_profile(profile: &LinkProfile) -> bool {
-    profile.id.as_ref().starts_with("uart-")
+    let id = profile.id.as_ref();
+    id.starts_with("uart-") || id.starts_with("rs485-")
 }
 
 fn is_pc_receiver_file(file_label: &str) -> bool {
@@ -2253,6 +2272,17 @@ fn is_non_network_sink_call(callee: &str, text: &str, ctx: &WalkContext) -> bool
         || lower.contains("file")
         || lower.contains("logger")
         || lower.contains("log.")
+        || lower.contains("u8g2")
+        || lower.contains("tft.")
+        || lower.contains("oled")
+        || lower.contains("lcd.")
+        || lower.contains("epd.")
+        || lower.contains("display.")
+        || lower.contains("update.write")
+        || lower.contains("eeprom")
+        || lower.contains("preferences")
+        || lower.contains("spiffs")
+        || lower.contains("littlefs")
         || text.contains("BufWriter")
         || text.contains("mpsc::")
     {
@@ -2270,11 +2300,22 @@ fn is_non_network_sink_call(callee: &str, text: &str, ctx: &WalkContext) -> bool
             || rlow == "file"
             || rlow == "out_file"
             || rlow == "log_file"
+            || rlow == "out_h"
+            || rlow == "u8g2"
+            || rlow == "tft"
+            || rlow == "oled"
+            || rlow == "lcd"
+            || rlow == "epd"
+            || rlow == "display"
+            || rlow == "update"
+            || rlow == "eeprom"
+            || rlow == "preferences"
             || rlow == "buf"
             || rlow == "buf_writer"
             || rlow == "writer"
             || rlow == "tx"
             || rlow.ends_with("_tx")
+            || rlow.starts_with("out_")
         {
             return true;
         }
@@ -2325,11 +2366,8 @@ fn inspect_link_call(
         Lang::Cpp => {
             callee == "serializeJson"
                 || callee == "serializeJsonPretty"
-                || callee == "snprintf"
-                || callee == "sprintf"
-                || callee == "vsnprintf"
-                || callee.ends_with("::to_string")
-                || callee.ends_with("::format")
+                || (matches!(callee, "snprintf" | "sprintf" | "vsnprintf")
+                    && (text.contains('{') || text.contains("\\\"")))
         }
         Lang::TypeScript | Lang::JavaScript => callee == "JSON.stringify",
     };
