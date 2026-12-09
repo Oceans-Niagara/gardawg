@@ -5,8 +5,17 @@ use std::fs;
 use std::path::Path;
 
 pub const DEFAULT_LINK_PROFILE: &str = "wifi-24g-congested";
-pub const BUILTIN_LINK_PROFILE_IDS: &[&str] =
-    &["lora-sf12", "ble-1m", "wifi-24g-congested", "leo-sat", "uart-9600"];
+pub const BUILTIN_LINK_PROFILE_IDS: &[&str] = &[
+    "lora-sf12",
+    "ble-1m",
+    "wifi-24g-congested",
+    "leo-sat",
+    "uart-9600",
+    "lora-us915-dr0",
+    "ble-nus-20b",
+    "esp-now-v1",
+    "rs485-modbus-9600",
+];
 
 pub fn link_profile_tip(profile: &str) -> String {
     format!(

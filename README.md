@@ -1,15 +1,15 @@
 # Gardawg <img src="docs/assets/dawg.png" alt="Gardawg" height="44" align="absmiddle" />
 
-**Link-aware static analysis, physical-layer airtime budgets, clean-room entropy/periodicity triage, and seeded chaos proxies in one offline-first binary.**
+**Offline static safety checks, physical-layer airtime budgets, and a zero-root userspace chaos proxy for embedded C/C++ firmware and constrained links.**
 
 [![crates.io](https://img.shields.io/crates/v/gardawg.svg)](https://crates.io/crates/gardawg) [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://www.apache.org/licenses/LICENSE-2.0)
 
-Gardawg is an offline-first Rust CLI and MCP server by [Oceans Niagara, LLC](https://oceansniagara.com) for embedded C/C++ and firmware teams. It runs deterministic checks with zero LLM dependencies and zero code leaving your machine:
+Gardawg is a single offline-first Rust binary (plus stdio MCP server) by [Oceans Niagara, LLC](https://oceansniagara.com) built for embedded C/C++, Zephyr, and constrained-network teams. Zero cloud calls, zero LLM dependency, and zero code leaving your machine:
 
-- **Static analysis:** AST rules and quality gates for C, C++, Rust, Python, TypeScript, and JavaScript.
-- **Link assurance:** payload checks against physical-layer limits (LoRa, BLE, Wi-Fi, LEO satellite, UART) and seeded chaos/impairment proxies.
-- **Payload audit:** entropy, periodicity, and nonce-reuse triage for keys and captures (`gardawg audit`).
-- **Agent guardrails:** the same checks over MCP for AI coding agents.
+- **Native C/C++ & link static analysis (40 rules):** Catches leaked file/socket handles, unchecked `memcpy`/`malloc`, missing socket timeouts, blocking I/O in RTOS/async tasks, unbatched loop sends, JSON bloat, and `sizeof`/array MTU overflows before you flash.
+- **Rootless userspace chaos proxy (`proxy` / `verify`):** Seeded TCP/UDP/HTTP impairment proxy with directional drop/latency stats for testing retries and timeouts on Windows, macOS, Linux, or CI—no `sudo` or `tc netem` required.
+- **Offline binary & entropy triage (`audit`):** Clean-room NIST SP 800-90B (7 estimators) + SP 800-22 battery, multi-stride QFT periodicity sweeps, lag-k autocorrelation, and XOR-collapse nonce-reuse diffs (`--diff`).
+- **Deterministic AI agent guardrails (`mcp`):** Exposes link budgets, AST checks, and proxy smoke tests over MCP so coding agents stop blowing past MTU, timing, and safety constraints.
 
 CI is free on public repositories; private CI uses an offline-verified Ed25519 license key.
 
@@ -17,16 +17,24 @@ CI is free on public repositories; private CI uses an offline-verified Ed25519 l
 - **Interactive link sandbox:** https://oceans-niagara.github.io/gardawg/sandbox.html
 - **Entropy & PQC triage bench:** https://oceansniagara.com/see-your-data/
 
-## What It Catches
+## What It Catches (40 Rules)
 
-* **`GR000` Syntax & stray fences:** parse errors and stray Markdown code fences, even without `tsc`/`cargo`/`ruff`.
-* **`GR001` Money floats:** `f32`/`f64` on money and quantity identifiers.
-* **`GR002` Missing timeouts:** `fetch`, `axios`, `reqwest`, `requests`, `httpx`, `socket.socket()`, `HTTPServer`, and C `recv`/`connect` calls without explicit timeouts.
-* **`GR004`-`GR005` Swallowed errors & stubs:** empty `catch`/`except: pass`, ignored C returns, non-atomic state writes, `todo!()`, `NotImplementedError`, and placeholder comments.
-* **`GR006`-`GR007` Security & panics:** hardcoded secrets (`sk_live_`, `AKIA`, `ghp_`, private keys), `eval`/`exec`/`shell=True`/`strcpy`, and non-test Rust `.unwrap()`.
-* **Link budgets & AST rules:** `budget` computes a first-order analytical estimate (Shannon ceiling, MTU fragmentation, constant-goodput airtime + base latency, and independent-bit BER loss); `--link` adds loop-send batching, framing, simple `sizeof`/array payload inference, and timeout checks. Run `gardawg rules` to list all rules.
-* **Entropy, periodicity & nonce reuse (`audit`):** clean-room NIST SP 800-90B/22 triage, QFT multi-stride sweep, lag-k autocorrelation, and XOR-collapse `--diff` (`gardawg audit --format sarif`).
-* **Chaos, verify & SARIF:** seeded TCP/UDP/HTTP impairment proxies, `gardawg verify`, and OASIS SARIF 2.1.0 output (`--format sarif`).
+* **C/C++ memory & resource safety (`GR004`–`GR007`):** Intra-function `fopen`/`open`/`socket`/`accept` leaks on early return, `memcpy`/`memmove` without `sizeof(dst)` or bounds checks, `malloc`/`calloc`/`realloc` without `NULL` checks, `strcpy`/`sprintf`/`gets`/`system`, ignored critical C returns, empty error branches, and `assert()` in non-test builds.
+* **Network & RTOS timing (`GR002`, `BLOCKING_IO_IN_ASYNC`, `TIMEOUT_BELOW_LINK_LATENCY`):** C/C++ `recv`/`recvfrom`/`connect` without socket or `poll`/`select` timeouts, timeouts shorter than physical link latency, and blocking sleep/sync I/O inside async or RTOS tasks.
+* **Physical link budgets & loop sends (`budget`, `--link`):** First-order analytical airtime, Shannon ceiling, MTU fragmentation, BER loss, and daily fair-use limits; `--link` catches `JSON_IN_LOOP`, `UNBATCHED_SEND_IN_LOOP`, `UNFRAMED_LOSSY_PAYLOAD`, and C/C++ `MTU_EXCEEDED_PAYLOAD` via `sizeof`/array inference.
+* **Entropy, periodicity & nonce reuse (`audit`):** Clean-room NIST SP 800-90B/22 triage, QFT multi-stride sweep, lag-1..32 autocorrelation, and XOR-collapse `--diff` (`gardawg audit --format sarif`).
+* **Chaos, verify & SARIF (`proxy`, `verify`):** Reproducible seeded TCP/UDP/HTTP impairment proxies with directional drop reporting and OASIS SARIF 2.1.0 output (`--format sarif`).
+
+<details>
+<summary>Additional multi-language, secret, and hygiene rules (Python / Rust / TypeScript / JS)</summary>
+
+* **`GR000` Syntax & stray fences:** Parse errors and stray Markdown code fences across C, C++, Rust, Python, TypeScript, and JavaScript without invoking external compilers.
+* **`GR001` Precision floats:** Flags `float`/`f32`/`f64`/`number` on sensitive quantity or currency identifiers (Python, Rust, TS, JS).
+* **`GR002`–`GR003` Client timeouts & idempotency:** Flags `reqwest`, `requests`, `httpx`, `socket.socket()`, `HTTPServer`, `fetch`, and `axios` without explicit timeouts, plus mutating POST calls missing idempotency headers.
+* **`GR004`–`GR007` Safety, secrets & stubs:** Swallowed `catch`/`except: pass`, non-atomic state writes, hardcoded secrets (`AKIA`, `ghp_`, private keys), `eval`/`exec`/`shell=True`, `todo!()`/`NotImplementedError`, and non-test Rust `.unwrap()`/`.expect()`.
+
+Run `gardawg rules` to list all 40 rules.
+</details>
 
 `init` detects your stack and generates `gardawg.toml`, `AGENTS.md`, `.mcp.json`, and `opencode.json`. Re-sync them after editing `gardawg.toml` with `gardawg sync`.
 
@@ -117,7 +125,7 @@ gardawg audit ct1.bin --diff ct2.bin            # XOR-collapse: reused nonce / t
 gardawg audit capture.bin --format sarif --output audit.sarif
 ```
 
-- **Gates:** size-tiered (under 64 B, 64 B-1 KB, 1-125 KB, 125 KB and up): NIST SP 800-90B min-entropy (MCV, plus collision at large sizes), the SP 800-22 battery (monobit, block frequency, runs, longest run, DFT), a multi-stride periodicity sweep, and lag-1..32 autocorrelation. All p-values are Holm-Bonferroni corrected as one family.
+- **Gates:** size-tiered (under 64 B, 64 B-1 KB, 1-125 KB, 125 KB and up): NIST SP 800-90B min-entropy suite (`mcv`, `collision`, `t_tuple`, `lrs`, `compression`, `multi_mmc`, and `lz78y`, gated automatically by required sample size with skipped estimators listed in `skipped_gates`), the SP 800-22 battery (monobit, block frequency, runs, longest run, DFT), a multi-stride QFT periodicity sweep, and lag-1..32 autocorrelation. All p-values are Holm-Bonferroni corrected as one family.
 - **Policies:** `default`, `pqc-key-material`, `csprng-stream`, `ml-kem-ciphertext`, `rf-telemetry-trace`.
 - **Exit code:** 1 on Fail; add `--fail-on-inconclusive` to also gate inputs too small for a verdict (under 64 B).
 

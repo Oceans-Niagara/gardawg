@@ -515,7 +515,7 @@ function render() {
     $("simple-swatch").style.background = verdictColor(kind);
     $("simple-status-txt").textContent = kind;
     let airtimeNote = `Airtime: ${r.airtime_ms_per_message} ms/msg`;
-    if (link.label === "lora-sf12" && r.airtime_ms_per_message > 0) {
+    if ((link.label === "lora-sf12" || link.label === "lora-us915-dr0") && r.airtime_ms_per_message > 0) {
       const maxTtnMsgsPerDay = Math.floor(30000 / r.airtime_ms_per_message);
       const msgsPerDay = Math.round(hz * 86400);
       const fupStatus = msgsPerDay <= maxTtnMsgsPerDay ? "within" : "exceeds";

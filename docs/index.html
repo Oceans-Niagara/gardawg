@@ -70,7 +70,7 @@
         <strong>Catch fragile code, regressions, and transport bottlenecks before they ship.</strong> Gardawg runs fast, repeatable checks locally, in CI, or inside your AI coding tools via MCP &mdash; zero LLM dependency, zero code leaving your machine.
       </p>
       <p>
-        One offline-first Rust binary built for embedded C/C++ and firmware teams: local <code>tree-sitter</code> AST rules (C, C++, Rust, Python, TypeScript, JavaScript), configurable quality gates (<code>gardawg.toml</code>), SARIF reporting, deterministic guardrails for AI coding agents over MCP, a physical-layer link analyzer (LoRa, BLE, congested Wi-Fi, LEO satellite, UART), a seeded packet-drop and latency proxy for testing retries, and a clean-room binary entropy &amp; periodicity auditor (<code>gardawg audit</code>: NIST SP 800-90B/22, multi-stride QFT sweep, and XOR nonce-reuse diffs). CI is free on public repositories; private CI uses an air-gapped, offline-verified Ed25519 license key.
+        One offline-first Rust binary for embedded C/C++, firmware, and constrained-network teams: 40 local <code>tree-sitter</code> safety &amp; link rules (resource leaks, unchecked <code>memcpy</code>/<code>malloc</code>, missing socket timeouts, blocking RTOS calls, oversized loop sends), physical-layer link budgets (LoRaWAN, BLE, congested Wi-Fi, LEO satellite, UART), a zero-root seeded packet-drop proxy with directional stats for testing retries without <code>tc netem</code>, and a clean-room binary entropy auditor (<code>gardawg audit</code>: 7 NIST SP 800-90B estimators, SP 800-22, multi-stride QFT sweep, and XOR nonce-reuse diffs). CI is free on public repositories; private CI uses an air-gapped, offline-verified Ed25519 license key.
       </p>
 
       <div class="actions">
@@ -88,7 +88,7 @@
         <div class="tier">
           <div>
             <h3>Code guardrails</h3>
-            <p>Fast tree-sitter AST rules for C, C++, Rust, Python, TypeScript, and JavaScript: swallowed errors, missing timeouts, stubs, hardcoded secrets, and more. Gate it in CI with SARIF, or give your AI coding agents deterministic guardrails over MCP.</p>
+            <p>40 fast tree-sitter AST rules led by native C/C++ safety (leaked handles, unchecked <code>memcpy</code>/<code>malloc</code>, missing socket timeouts, ignored returns, RTOS blocking I/O) plus Python, Rust, and TS/JS. Gate it in CI with SARIF, or give your AI coding agents deterministic guardrails over MCP.</p>
           </div>
         </div>
         <div class="tier">
@@ -106,7 +106,7 @@
         <div class="tier">
           <div>
             <h3>Entropy &amp; PQC triage</h3>
-            <p>Audit raw keys, nonces, and firmware blobs offline (<code>gardawg audit</code>) for weak PRNGs, periodic leaks, and two-time-pad reuse. Explore payloads visually in the zero-upload <a href="https://oceansniagara.com/see-your-data/">See Your Data</a> bench.</p>
+            <p>Audit raw keys, nonces, and firmware captures offline (<code>gardawg audit</code>) using 7 NIST SP 800-90B estimators, SP 800-22, QFT periodicity sweeps, and XOR nonce-reuse diffs. Explore payloads visually in the zero-upload <a href="https://oceansniagara.com/see-your-data/">See Your Data</a> bench.</p>
           </div>
         </div>
       </div>
