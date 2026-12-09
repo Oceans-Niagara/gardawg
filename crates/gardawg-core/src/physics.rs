@@ -96,13 +96,13 @@ pub fn builtin_profiles() -> Vec<LinkProfile> {
             bandwidth_hz: 1_000_000.0,
             snr_db: 14.0,
             effective_goodput_bps: 700_000.0,
-            max_payload_bytes: 247,
+            max_payload_bytes: 244,
             header_overhead_bytes: 10,
             base_latency_ms: 15.0,
             jitter_ms: 5.0,
             queue_capacity_bytes: 4_096,
             notes: Cow::Borrowed(
-                "15ms connection-interval floor; 247B max ATT MTU (20B on legacy peers).",
+                "15ms connection-interval floor; 247B max ATT MTU = 244B notification payload (20B on legacy ATT_MTU 23 peers).",
             ),
         },
         LinkProfile {
@@ -156,13 +156,13 @@ pub fn builtin_profiles() -> Vec<LinkProfile> {
             bandwidth_hz: 125_000.0,
             snr_db: -15.0,
             effective_goodput_bps: 980.0,
-            max_payload_bytes: 24,
+            max_payload_bytes: 11,
             header_overhead_bytes: 13,
             base_latency_ms: 190.0,
             jitter_ms: 25.0,
             queue_capacity_bytes: 256,
             notes: Cow::Borrowed(
-                "US915 DR0 (SF10/125kHz, e.g. SX1262/RAK4631): 11B max app payload (24B MACPayload); 400ms FCC dwell limits apply.",
+                "US915 DR0 (SF10/125kHz, e.g. SX1262/RAK4631): 11B max app payload (24B PHYPayload: 11B + 13B MHDR/FHDR/FPort/MIC); 400ms FCC dwell limits apply.",
             ),
         },
         LinkProfile {
@@ -171,7 +171,7 @@ pub fn builtin_profiles() -> Vec<LinkProfile> {
             bandwidth_hz: 1_000_000.0,
             snr_db: 14.0,
             effective_goodput_bps: 10_600.0,
-            max_payload_bytes: 23,
+            max_payload_bytes: 20,
             header_overhead_bytes: 3,
             base_latency_ms: 15.0,
             jitter_ms: 5.0,
@@ -201,13 +201,13 @@ pub fn builtin_profiles() -> Vec<LinkProfile> {
             bandwidth_hz: 9_600.0,
             snr_db: 28.0,
             effective_goodput_bps: 7_680.0,
-            max_payload_bytes: 256,
+            max_payload_bytes: 252,
             header_overhead_bytes: 4,
             base_latency_ms: 12.0,
             jitter_ms: 4.0,
             queue_capacity_bytes: 512,
             notes: Cow::Borrowed(
-                "960 B/s 8N1 wire limit; 256B max Modbus RTU ADU; 3.5-char inter-frame gap and half-duplex turnaround.",
+                "960 B/s 8N1 wire limit; 256B max Modbus RTU ADU (252B payload after 4B addr/func/CRC); 3.5-char inter-frame gap and half-duplex turnaround.",
             ),
         },
     ]
@@ -368,6 +368,31 @@ fn round2(v: f64) -> f64 {
 mod tests {
     use super::*;
 
+    #[test]
+    fn every_profile_accepts_its_cap_and_splits_one_byte_over() {
+        for p in builtin_profiles() {
+            let cap = p.max_payload_bytes;
+            assert_eq!(evaluate_payload(&p, cap, 0.001).fragments_per_message, 1, "{} at cap", p.id);
+            assert_eq!(evaluate_payload(&p, cap + 1, 0.001).fragments_per_message, 2, "{} at cap+1", p.id);
+        }
+    }
+
+    #[test]
+    fn profile_payload_caps_match_published_specs() {
+        // max_payload_bytes is APP payload per fragment; wire = payload + header_overhead_bytes.
+        let expect = [
+            ("lora-sf12", 51),
+            ("lora-us915-dr0", 11),
+            ("ble-1m", 244),
+            ("ble-nus-20b", 20),
+            ("esp-now-v1", 250),
+            ("rs485-modbus-9600", 252),
+        ];
+        for (id, cap) in expect {
+            let p = get_profile(id).unwrap_or_else(|| panic!("missing profile {id}"));
+            assert_eq!(p.max_payload_bytes, cap, "{id}");
+        }
+    }
     #[test]
     fn shannon_and_ber_are_sane() {
         let cap = shannon_capacity_bps(125_000.0, -17.5);

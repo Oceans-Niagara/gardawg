@@ -1,6 +1,6 @@
 [package]
 name = "gardawg-core"
-version = "0.6.1"
+version = "0.6.2"
 edition = "2021"
 description = "Core static AST & physical-layer RF/serial analysis engine for Gardawg."
 homepage = "https://oceansniagara.com"
