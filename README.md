@@ -4,9 +4,9 @@
 
 [![crates.io](https://img.shields.io/crates/v/gardawg.svg)](https://crates.io/crates/gardawg) [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://www.apache.org/licenses/LICENSE-2.0)
 
-Gardawg is a single offline-first Rust binary (plus stdio MCP server) by [Oceans Niagara, LLC](https://oceansniagara.com) built for embedded C/C++, Zephyr, and constrained-network teams. Zero cloud calls, zero LLM dependency, and zero code leaving your machine:
+Gardawg is a single offline-first Rust binary (plus stdio MCP server) by [Oceans Niagara, LLC](https://oceansniagara.com) built for embedded C/C++, Zephyr, and edge-gateway teams (with full AST support for Python, Rust, TypeScript, and JS). Zero cloud calls, zero LLM dependency, and zero code leaving your machine:
 
-- **Native C/C++ & link static analysis (40 rules):** Catches leaked file/socket handles, unchecked `memcpy`/`malloc`, missing socket timeouts, blocking I/O in RTOS/async tasks, unbatched loop sends, JSON bloat, and `sizeof`/array MTU overflows before you flash.
+- **Multi-language & embedded static analysis (40 rules):** Catches leaked file/socket handles, unchecked `memcpy`/`malloc`, missing socket timeouts, blocking I/O in RTOS/async tasks, unbatched loop sends, JSON bloat, and `sizeof`/array MTU overflows before you flash.
 - **Rootless userspace chaos proxy (`proxy` / `verify`):** Seeded TCP/UDP/HTTP impairment proxy with directional drop/latency stats for testing retries and timeouts on Windows, macOS, Linux, or CI—no `sudo` or `tc netem` required.
 - **Offline binary & entropy triage (`audit`):** Clean-room NIST SP 800-90B (7 estimators) + SP 800-22 battery, multi-stride QFT periodicity sweeps, lag-k autocorrelation, and XOR-collapse nonce-reuse diffs (`--diff`).
 - **Deterministic AI agent guardrails (`mcp`):** Exposes link budgets, AST checks, and proxy smoke tests over MCP so coding agents stop blowing past MTU, timing, and safety constraints.
