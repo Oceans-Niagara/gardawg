@@ -97,6 +97,16 @@ function estimatePackedBinary(str) {
   }
 }
 
+function safeFloat(raw, fallback, min = -Infinity, max = Infinity) {
+  const n = parseFloat(raw);
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+}
+
+function safeInt(raw, fallback, min = -Infinity, max = Infinity) {
+  const n = parseInt(raw, 10);
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+}
+
 function getActiveLink() {
   if (state.view === "play" || state.linkMode === "builtin") {
     const pid = state.view === "play" ? $("play-profile-select").value : $("profile-select").value;
@@ -106,12 +116,12 @@ function getActiveLink() {
   const p = {
     id: "custom",
     name: "Custom RF / Serial Link",
-    bandwidth_hz: Math.max(100, parseFloat($("c-bw").value || "125000")),
-    snr_db: parseFloat($("c-snr-slider").value || "-10"),
-    effective_goodput_bps: Math.max(1, parseFloat($("c-goodput").value || "250")),
-    max_payload_bytes: Math.max(1, parseInt($("c-mtu").value || "51", 10)),
-    header_overhead_bytes: Math.max(0, parseInt($("c-hdr").value || "13", 10)),
-    base_latency_ms: Math.max(0, parseFloat($("c-lat").value || "0")),
+    bandwidth_hz: safeFloat($("c-bw").value, 125000, 100),
+    snr_db: safeFloat($("c-snr-slider").value, -10, -40, 60),
+    effective_goodput_bps: safeFloat($("c-goodput").value, 250, 1),
+    max_payload_bytes: safeInt($("c-mtu").value, 51, 1),
+    header_overhead_bytes: safeInt($("c-hdr").value, 13, 0),
+    base_latency_ms: safeFloat($("c-lat").value, 0, 0),
     notes: "Custom WASM link model",
   };
   return { mode: "custom", profile: p, label: `custom (${p.max_payload_bytes}B MTU, ${p.snr_db}dB)` };
@@ -141,21 +151,21 @@ function getInputs() {
   if (state.view === "play") {
     const text = $("play-payload-input").value;
     const rawBytes = Math.max(1, utf8Bytes(text));
-    const logVal = parseFloat($("play-hz-slider").value || "-2.78");
+    const logVal = safeFloat($("play-hz-slider").value, -2.78, -6, 3);
     const hz = Math.min(50, Math.max(0.0001, Math.pow(10, logVal)));
     return { link, bytes: rawBytes, rawBytes, packedBytes: estimatePackedBinary(text), hz, encoding: "Raw UTF-8" };
 
   }
-  const hz = Math.max(0.0001, parseFloat($("hz-number").value || "10"));
+  const hz = safeFloat($("hz-number").value, 10, 0.0001);
   if (state.source === "bytes") {
-    const b = Math.max(1, parseInt($("bytes-number").value || "1", 10));
+    const b = safeInt($("bytes-number").value, 1, 1);
     return { link, bytes: b, rawBytes: b, packedBytes: b, hz, encoding: "Manual Bytes" };
   }
 
   const text = $("text-input").value;
   const rawBytes = Math.max(1, utf8Bytes(text));
   const packedBytes = estimatePackedBinary(text);
-  $("payload-size-info").tSextContent = `Raw: ${rawBytes} B | Packed binary est: ~${packedBytes} B`;
+  $("payload-size-info").textContent = `Raw: ${rawBytes} B | Packed binary est: ~${packedBytes} B`;
   const simBin = $("simulate-binary").checked;
   return {
     link,

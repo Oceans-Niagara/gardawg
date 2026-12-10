@@ -10,8 +10,26 @@ permissions:
   id-token: write
 
 jobs:
+  verify-version:
+    name: Verify Tag Matches Cargo.toml
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Check version parity
+        shell: bash
+        run: |
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          ROOT_VER=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "gardawg") | .version')
+          CORE_VER=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "gardawg-core") | .version')
+          echo "Tag=$TAG_VER | gardawg=$ROOT_VER | gardawg-core=$CORE_VER"
+          if [[ "$TAG_VER" != "$ROOT_VER" || "$TAG_VER" != "$CORE_VER" ]]; then
+            echo "::error::Tag version ($TAG_VER) != Cargo versions ($ROOT_VER / $CORE_VER)"
+            exit 1
+          fi
+
   build:
     name: Build (${{ matrix.variant }} / ${{ matrix.target }})
+    needs: verify-version
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false

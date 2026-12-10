@@ -290,12 +290,12 @@ fn erfc_approx(x: f64) -> f64 {
 }
 
 pub fn estimate_ber_from_snr(snr_db: f64) -> f64 {
-    if snr_db < -10.0 {
-        let effective_snr_lin = 10.0_f64.powf((snr_db + 25.0) / 10.0);
-        return (0.5 * erfc_approx(effective_snr_lin.sqrt())).clamp(1e-6, 0.25);
-    }
-    let snr_lin = 10.0_f64.powf(snr_db / 10.0);
-    (0.5 * erfc_approx((snr_lin * 0.5).sqrt())).clamp(1e-8, 0.25)
+    // Smoothly taper +26.0 dB spread-spectrum gain over [-15.0, +27.0] dB (span 42 > 26)
+    // so effective SNR increases strictly monotonically with snr_db without a cliff.
+    let taper = ((snr_db - (-15.0)) / 45.0).clamp(0.0, 1.0);
+    let processing_gain_db = 28.6 * (1.0 - taper);
+    let effective_snr_lin = 10.0_f64.powf((snr_db + processing_gain_db) / 10.0);
+    (0.5 * erfc_approx((effective_snr_lin * 0.5).sqrt())).clamp(1e-8, 0.25)
 }
 
 pub fn evaluate_payload(
@@ -318,7 +318,14 @@ pub fn evaluate_payload(
     let max_hz = profile.effective_goodput_bps / ((wire_bytes as f64) * 8.0);
 
     let ber = estimate_ber_from_snr(profile.snr_db);
-    let packet_loss_prob = 1.0 - (1.0 - ber).powi((wire_bytes * 8) as i32);
+    let packet_loss_prob = if ber <= 0.0 {
+        0.0
+    } else if ber >= 1.0 {
+        1.0
+    } else {
+        let bits = (wire_bytes as f64) * 8.0;
+        (1.0 - (f64::ln_1p(-ber) * bits).exp()).clamp(0.0, 1.0)
+    };
 
     let verdict = if required_wire_bps > profile.effective_goodput_bps {
         format!(
@@ -326,6 +333,16 @@ pub fn evaluate_payload(
             p, assumed_hz, required_wire_bps,
             required_wire_bps / profile.effective_goodput_bps,
             profile.id, profile.effective_goodput_bps, max_hz
+        )
+    } else if required_wire_bps > shannon_bps {
+        format!(
+            "WARN (SHANNON CEILING): Required {:.0} bps exceeds Shannon channel capacity {:.0} bps at {:.1} dB SNR.",
+            required_wire_bps, shannon_bps, profile.snr_db
+        )
+    } else if packet_loss_prob >= 0.05 {
+        format!(
+            "WARN (HIGH LOSS): Fits bandwidth ({:.1}% utilization), but estimated packet loss is {:.2}% across {} fragment(s) (BER {:.2e}).",
+            utilization_pct, packet_loss_prob * 100.0, fragments, ber
         )
     } else if fragments > 1 {
         format!(
@@ -412,5 +429,43 @@ mod tests {
         assert!(warn.verdict.starts_with("WARN"));
         let fail = evaluate_payload(&lora, 96, 10.0);
         assert!(fail.verdict.starts_with("FAIL"));
+    }
+
+    #[test]
+    fn ber_is_monotonically_non_increasing_across_snr_range() {
+        let mut prev = estimate_ber_from_snr(-25.0);
+        assert!(prev.is_finite() && prev > 0.0 && prev <= 0.25);
+        for step in -99..=160 {
+            let snr = (step as f64) * 0.25;
+            let cur = estimate_ber_from_snr(snr);
+            assert!(cur.is_finite(), "non-finite BER at {snr} dB");
+            assert!(
+                cur <= prev,
+                "BER increased at {snr} dB: prev={prev}, cur={cur}"
+            );
+            prev = cur;
+        }
+    }
+
+    #[test]
+    fn evaluate_payload_warns_on_high_ber_and_shannon_and_handles_large_payloads() {
+        let mut high_loss_prof = get_profile("uart-9600").unwrap();
+        high_loss_prof.snr_db = -24.0;
+        high_loss_prof.effective_goodput_bps = 100_000.0;
+        high_loss_prof.bandwidth_hz = 125_000.0;
+        let high_loss = evaluate_payload(&high_loss_prof, 64, 0.1);
+        assert!(high_loss.verdict.starts_with("WARN (HIGH LOSS)"), "{}", high_loss.verdict);
+
+        let mut shannon_prof = get_profile("uart-9600").unwrap();
+        shannon_prof.bandwidth_hz = 1_000.0;
+        shannon_prof.snr_db = 0.0; // Shannon = 1000 bps
+        shannon_prof.effective_goodput_bps = 50_000.0;
+        shannon_prof.max_payload_bytes = 256;
+        let shannon_warn = evaluate_payload(&shannon_prof, 100, 2.0); // ~1632 bps > 1000 bps
+        assert!(shannon_warn.verdict.starts_with("WARN (SHANNON CEILING)"), "{}", shannon_warn.verdict);
+
+        let huge = evaluate_payload(&get_profile("leo-sat").unwrap(), 300 * 1024 * 1024, 0.0001);
+        assert!(huge.packet_loss_prob_pct.is_finite());
+        assert!((0.0..=100.0).contains(&huge.packet_loss_prob_pct));
     }
 }
