@@ -1,6 +1,6 @@
 # Gardawg <img src="docs/assets/dawg.png" alt="Gardawg" height="44" align="absmiddle" />
 
-**Offline static safety checks, physical-layer link budgets, entropy triage, and a rootless chaos proxy for embedded C/C++, edge gateways, and constrained links.**
+**Offline static safety checks, physical-layer link budgets, entropy triage, and a rootless chaos proxy for firmware, edge gateways, and constrained links.**
 
 [![crates.io](https://img.shields.io/crates/v/gardawg.svg)](https://crates.io/crates/gardawg) [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://www.apache.org/licenses/LICENSE-2.0)
 
