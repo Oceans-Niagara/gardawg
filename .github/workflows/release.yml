@@ -46,7 +46,7 @@ jobs:
             suffix: linux-x86_64
             ext: ""
           - target: aarch64-apple-darwin
-            os: macos-latest
+            os: macos-15-intel
             suffix: macos-arm64
             ext: ""
           - target: x86_64-apple-darwin

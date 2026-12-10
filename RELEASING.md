@@ -1,19 +1,39 @@
 # Releasing Gardawg
 
-A release touches five places. Do them in this order; each step depends on the one before.
+A release touches the open repo, `oceans-niagara.github.io`, `gardawg-pro`, and `gardawg-action`. Use the automated scripts in `scripts/` so versions, WASM bundles, `Cargo.lock`, and SHA-256 pins stay in sync.
 
-1. **Bump the open repo.** Set the new version in `Cargo.toml` (package version and the `gardawg-core` dependency version) and in `crates/gardawg-core/Cargo.toml`. Run `cargo test --workspace` and `cargo publish -p gardawg-core --dry-run`, then commit with `Cargo.lock`. The publish steps in `release.yml` ignore "already published" errors, so a release without a version bump silently publishes nothing.
-2. **Tag the open repo.** `git push`, then `git tag vX.Y.Z` and `git push origin vX.Y.Z`. The workflow builds binaries, creates the public release, publishes `gardawg-core` and then `gardawg` to crates.io, and updates the MCP Registry.
-3. **Release gardawg-pro.** In the private repo, set the same version and the `gardawg-core` dependency, run `cargo update -p gardawg-core` and `cargo build`, then commit, push, and tag `vX.Y.Z`. Its workflow uploads the `gardawg-pro-*` assets to the public release created in step 2, so the open tag must exist first.
-4. **Refresh the WASM bench.** Run `wasm-pack build wasm-sandbox --target web --out-dir ../target/wasm-pkg`, copy the output into `docs/pkg` here and into `see-your-data/pkg` in the `oceans-niagara.github.io` repo, and push both.
-5. **Update the GitHub Action.** In `gardawg-action`, download the four release binaries, compute their SHA-256 with `Get-FileHash`, replace the checksum rows and the pinned version in `action.yml`, test on a throwaway branch of `gardawg-zephyr-demo`, and tag `vX.Y.Z`.
+## Quick Release (`scripts/release.ps1`)
+
+During development, run the ~5-second pre-flight anytime:
+
+~~~powershell
+.\scripts\verify-sandboxes.ps1
+~~~
+
+When ready to cut `X.Y.Z`:
+
+~~~powershell
+.\scripts\release.ps1 -Version X.Y.Z -DryRun   # optional preview
+.\scripts\release.ps1 -Version X.Y.Z           # live release
+~~~
+
+`release.ps1` is idempotent (safe to re-run if CI stalls or times out) and executes in order:
+
+1. **Rebuild & sync WASM:** Runs `wasm-pack build wasm-sandbox --target web --out-dir ../target/wasm-pkg`, removes `wasm-pack`'s `.gitignore`, and copies the bundle into `docs/pkg` and `oceans-niagara.github.io/see-your-data/pkg`.
+2. **Bump, verify, and tag the open repo:** Updates `Cargo.toml` (package + `gardawg-core` dep) and `crates/gardawg-core/Cargo.toml`, runs `scripts/verify-sandboxes.ps1` (`cargo test --workspace`, `.wasm`/`.js` SHA-256 parity, HTML/JS DOM ID parity) plus `cargo check --workspace --locked`, commits/pushes `oceans-niagara.github.io` and `gardawg`, and pushes `vX.Y.Z`.
+   - `gardawg/.github/workflows/release.yml` runs a fail-fast `verify-version` job matching `${GITHUB_REF_NAME#v}` against both `Cargo.toml` files before building the 4 open binaries, uploading `SHA256SUMS`, publishing `gardawg-core` + `gardawg` to crates.io, and updating the MCP Registry.
+3. **Wait for release artifacts & crates.io:** Polls the public `vX.Y.Z` GitHub Release for `SHA256SUMS` and `crates.io` for `gardawg-core` `X.Y.Z`.
+4. **Release `gardawg-pro`:** Updates `gardawg-pro/Cargo.toml`, retries `cargo update -p gardawg-core` until the sparse index resolves `X.Y.Z`, runs fast `cargo check --workspace` and `cargo check --features gui` (skipping heavy local `--release`/GUI builds), commits, pushes, and tags `vX.Y.Z`. Its CI attaches the 8 `gardawg-pro-*` and `gardawg-pro-gui-*` assets asynchronously to the public release from step 2.
+5. **Update `gardawg-action` & floating `v1`:** Parses the 4 binary hashes from `SHA256SUMS`, updates `action.yml` and `README.md`, commits, tags the next immutable `v1.x.0`, and force-moves `v1`.
+6. **Post-release checks:** Confirm all 13 assets (`4` open, `4` pro, `4` pro-gui, `SHA256SUMS`) appear on the `vX.Y.Z` release once `gardawg-pro` CI finishes, and re-run `gardawg-zephyr-demo` CI against `@v1`.
 
 ## Moving the floating `v1` tag
 
-`v1` is a floating major tag. When you ship a new action version, move it with `git tag -f v1` and `git push -f origin v1`, so workflows using `@v1` pick it up. Keep the immutable `v1.x.y` tags, and test before moving `v1`, because the force-push changes every consumer at once.
+`v1` is a floating major tag on `gardawg-action`. Immutable `v1.x.y` tags stay pinned for users who want exact versions, while `git tag -f v1 && git push -f origin v1` updates every `@v1` consumer (including `gardawg-zephyr-demo`).
 
-## Where drift happens
+## Guardrails against drift
 
-- The action only accepts the version whose checksums it pins.
-- The web bench only updates when the WASM is rebuilt and copied to both places.
-- Pro lags the open core until it is re-tagged.
+- **`verify-version` job (CI):** Blocks releases if a `vX.Y.Z` tag doesn't match `Cargo.toml` and `crates/gardawg-core/Cargo.toml`.
+- **`scripts/verify-sandboxes.ps1`:** Fails if `docs/pkg` and `oceans-niagara.github.io/see-your-data/pkg` diverge or if JS references missing HTML DOM IDs.
+- **`SHA256SUMS` pinning:** `gardawg-action` only runs versions whose hashes are pinned in `action.yml`.
+- **Re-running stalled CI jobs:** Both release workflows use `fail-fast: false`; re-running failed jobs in GitHub Actions is safe, and re-running `release.ps1 -Version X.Y.Z` resumes cleanly.
