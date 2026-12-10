@@ -31,7 +31,7 @@ function Exec-Git($repo, [string[]]$gitArgs) {
 }
 
 function Remote-TagExists($repo, $tag) {
-    $out = & git -C $repo ls-remote --tags origin "refs/tags/$tag" 2>$null
+    $prev = $ErrorActionPreference; $ErrorActionPreference = "Continue"; $out = & git -C $repo ls-remote --tags origin "refs/tags/$tag" 2>$null; $ErrorActionPreference = $prev
     return [bool]($out -and $out.Trim().Length -gt 0)
 }
 
@@ -112,7 +112,7 @@ $sumsFile = Join-Path $sumsDir "SHA256SUMS"
 if ($DryRun) {
     Write-Host "  [DRY-RUN] Would poll GitHub Release $vTag for SHA256SUMS and crates.io for gardawg-core $Version" -ForegroundColor DarkGray
 } else {
-    $deadline = (Get-Date).AddMinutes(25)
+    $deadline = (Get-Date).AddMinutes(45)
     while ($true) {
         if ((Get-Date) -gt $deadline) { throw "Timed out waiting for GitHub Release SHA256SUMS" }
         $dlOk = $false
@@ -161,8 +161,15 @@ if ($DryRun) {
         $indexDeadline = (Get-Date).AddMinutes(10)
         while ($true) {
             if ((Get-Date) -gt $indexDeadline) { throw "Timed out waiting for crates.io sparse index in gardawg-pro" }
-            & cargo update -p gardawg-core 2>$null
-            $resolved = (& cargo metadata --format-version 1 | ConvertFrom-Json).packages |
+            $prevEap = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            try {
+                & cargo update -p gardawg-core *>$null
+                $metaJson = & cargo metadata --format-version 1 2>$null
+            } finally {
+                $ErrorActionPreference = $prevEap
+            }
+            $resolved = ($metaJson | ConvertFrom-Json).packages |
                 Where-Object { $_.name -eq "gardawg-core" } | Select-Object -ExpandProperty version -First 1
             if ($resolved -eq $Version) {
                 Ok "gardawg-pro Cargo.lock resolved gardawg-core $Version"
