@@ -196,17 +196,20 @@ if (Remote-TagExists "$root\gardawg-pro" $vTag) {
     Exec-Git "$root\gardawg-pro" @("push", "origin", $vTag)
 }
 
-Step "5/6 Updating gardawg-action ($vTag checksums + floating v1 tag)"
-if (-not $ActionTag) {
-    $latestAct = (& git -C "$root\gardawg-action" tag -l "v1.*.*" --sort=-v:refname | Select-Object -First 1)
+Step "5/6 Updating gardawg-action & gardawg-check-action ($vTag checksums + floating v1 tags)"
+foreach ($repoName in @("gardawg-action", "gardawg-check-action")) {
+    $repoDir = "$root\$repoName"
+    $repoTag = if ($repoName -eq "gardawg-action") { $ActionTag } else { "" }
+if (-not $repoTag) {
+    $latestAct = (& git -C $repoDir tag -l "v1.*.*" --sort=-v:refname | Select-Object -First 1)
     if ($latestAct -match '^v1\.(\d+)\.\d+$') {
         $nextMinor = [int]$Matches[1] + 1
-        $ActionTag = "v1.$nextMinor.0"
+        $repoTag = "v1.$nextMinor.0"
     } else {
         throw "Could not infer next ActionTag from '$latestAct'. Pass -ActionTag v1.x.0."
     }
 }
-Ok "Target gardawg-action tag: $ActionTag (and floating v1)"
+Ok "Target gardawg-action tag: $repoTag (and floating v1)"
 
 if (-not $DryRun) {
     $hashMap = @{}
@@ -256,15 +259,17 @@ if (-not $DryRun) {
     Write-Utf8NoBom $readmePath $rm
 }
 
-Commit-And-Push-IfDirty "$root\gardawg-action" "chore: pin gardawg $vTag ($ActionTag)"
-if (Remote-TagExists "$root\gardawg-action" $ActionTag) {
-    Ok "Tag $ActionTag already exists on gardawg-action"
+Commit-And-Push-IfDirty $repoDir "chore: pin gardawg $vTag ($repoTag)"
+if (Remote-TagExists $repoDir $repoTag) {
+    Ok "Tag $repoTag already exists on gardawg-action"
 } else {
-    Exec-Git "$root\gardawg-action" @("tag", $ActionTag)
-    Exec-Git "$root\gardawg-action" @("push", "origin", $ActionTag)
+    Exec-Git $repoDir @("tag", $repoTag)
+    Exec-Git $repoDir @("push", "origin", $repoTag)
 }
-Exec-Git "$root\gardawg-action" @("tag", "-f", "v1")
-Exec-Git "$root\gardawg-action" @("push", "-f", "origin", "v1")
+Exec-Git $repoDir @("tag", "-f", "v1")
+Exec-Git $repoDir @("push", "-f", "origin", "v1")
 
-Step "6/6 Release orchestration complete ($vTag / $ActionTag -> v1)"
+}
+
+Step "6/6 Release orchestration complete ($vTag -> v1)"
 Write-Host "  Verify demo CI: https://github.com/Oceans-Niagara/gardawg-zephyr-demo/actions" -ForegroundColor Gray
