@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "gardawg"
-version = "0.6.3"
+version = "0.6.4"
 edition = "2021"
 default-run = "gardawg"
 description = "Static & physical-layer checks for embedded firmware, CI pipelines, and constrained links."
@@ -14,7 +14,7 @@ license = "Apache-2.0"
 publish = true
 
 [dependencies]
-gardawg-core = { version = "0.6.3", path = "crates/gardawg-core" }
+gardawg-core = { version = "0.6.4", path = "crates/gardawg-core" }
 anyhow = "1"
 clap = { version = "4.5", features = ["derive", "env"] }
 serde_json = "1"
