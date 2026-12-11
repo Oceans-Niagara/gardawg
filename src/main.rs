@@ -259,7 +259,7 @@ enum Commands {
         /// Optional output file path
         #[arg(short, long)]
         output: Option<PathBuf>,
-        /// Threshold policy profile (default, pqc-key-material, csprng-stream, ml-kem-ciphertext, rf-telemetry-trace)
+        /// Threshold policy profile (default, pqc-key-material, csprng-stream, ml-kem-ciphertext, rf-telemetry-trace, firmware-image)
         #[arg(long, default_value = "default")]
         policy: String,
         /// Treat inconclusive (e.g. <64B buffer) as non-zero exit

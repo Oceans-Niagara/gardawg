@@ -204,7 +204,7 @@ pub async fn run_mcp_stdio(workspace: PathBuf, custom_profiles: Option<PathBuf>)
                                 "diff_path": { "type": "string", "description": "Optional second file path for XOR-collapse/NMI diff." },
                                 "diff_hex": { "type": "string", "description": "Optional second hex payload for XOR-collapse/NMI diff." },
                                 "diff_base64": { "type": "string", "description": "Optional second base64 payload for XOR-collapse/NMI diff." },
-                                "policy": { "type": "string", "enum": ["default", "pqc-key-material", "csprng-stream", "ml-kem-ciphertext", "rf-telemetry-trace"], "default": "default", "description": "Audit threshold policy profile." }
+                                "policy": { "type": "string", "enum": ["default", "pqc-key-material", "csprng-stream", "ml-kem-ciphertext", "rf-telemetry-trace", "firmware-image"], "default": "default", "description": "Audit threshold policy profile." }
                             },
                             "additionalProperties": false
                         }
