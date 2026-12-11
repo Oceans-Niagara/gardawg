@@ -80,6 +80,7 @@ pub struct ProjectConfig {
 #[serde(default)]
 pub struct AstConfig {
     pub enabled: bool,
+    pub max_file_bytes: usize,
     pub exclude: Vec<String>,
 }
 
@@ -152,6 +153,7 @@ impl Default for AstConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            max_file_bytes: 512 * 1024,
             exclude: vec![
                 "target/**".to_string(),
                 "**/target/**".to_string(),
@@ -165,6 +167,19 @@ impl Default for AstConfig {
                 "**/build/**".to_string(),
                 ".next/**".to_string(),
                 "**/.next/**".to_string(),
+                "Drivers/STM32*/**".to_string(),
+                "**/Drivers/STM32*/**".to_string(),
+                "**/CMSIS/**".to_string(),
+                "Middlewares/**".to_string(),
+                "**/Middlewares/**".to_string(),
+                "Third_Party/**".to_string(),
+                "**/Third_Party/**".to_string(),
+                "managed_components/**".to_string(),
+                "**/managed_components/**".to_string(),
+                "external_libs/**".to_string(),
+                "**/external_libs/**".to_string(),
+                "vendor/**".to_string(),
+                "**/vendor/**".to_string(),
             ],
         }
     }

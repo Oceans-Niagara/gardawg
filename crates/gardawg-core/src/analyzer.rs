@@ -191,6 +191,10 @@ fn is_test_or_example_path(rel: &str) -> bool {
         || norm.contains("/tests/")
         || norm.starts_with("examples/")
         || norm.contains("/examples/")
+        || norm.starts_with("benches/")
+        || norm.contains("/benches/")
+        || norm.starts_with("fuzz/")
+        || norm.contains("/fuzz/")
         || norm.ends_with("_test.rs")
         || norm.ends_with("_test.cpp")
         || norm.ends_with("_test.c")
@@ -264,19 +268,48 @@ pub fn scan_workspace(root: &Path, opts: &ScanOptions<'_>) -> anyhow::Result<Uni
     scan_workspace_with_hooks(root, opts, None, &crate::OpenEditionHooks)
 }
 
+pub const DEFAULT_MAX_AST_FILE_BYTES: usize = 512 * 1024;
+
 pub fn scan_workspace_with_hooks(
     root: &Path,
     opts: &ScanOptions<'_>,
     cfg: Option<&crate::config::GardawgConfig>,
     hooks: &dyn crate::EditionHooks,
 ) -> anyhow::Result<UnifiedScanResult> {
+    std::thread::scope(|s| {
+        let handle = std::thread::Builder::new()
+            .name("gardawg-ast-scan".into())
+            .stack_size(16 * 1024 * 1024)
+            .spawn_scoped(s, || scan_workspace_inner(root, opts, cfg, hooks))?;
+        handle
+            .join()
+            .map_err(|_| anyhow::anyhow!("AST scan worker thread panicked"))?
+    })
+}
+
+fn scan_workspace_inner(
+    root: &Path,
+    opts: &ScanOptions<'_>,
+    cfg: Option<&crate::config::GardawgConfig>,
+    hooks: &dyn crate::EditionHooks,
+) -> anyhow::Result<UnifiedScanResult> {
     let excludes = build_exclude_set(opts.exclude)?;
+    let max_file_bytes = match cfg.map(|c| c.ast.max_file_bytes) {
+        Some(0) => usize::MAX,
+        Some(n) => n,
+        None => DEFAULT_MAX_AST_FILE_BYTES,
+    };
     let mut files: Vec<(PathBuf, String, Lang)> = Vec::new();
 
     if root.is_file() {
-        if let Some(lang) = Lang::from_path(root) {
-            let rel = root.file_name().and_then(|n| n.to_str()).unwrap_or("file").to_string();
-            files.push((root.to_path_buf(), rel, lang));
+        let size_ok = fs::metadata(root).map(|m| m.len() <= max_file_bytes as u64).unwrap_or(true);
+        if size_ok {
+            if let Some(lang) = Lang::from_path(root) {
+                let rel = root.file_name().and_then(|n| n.to_str()).unwrap_or("file").to_string();
+                files.push((root.to_path_buf(), rel, lang));
+            }
+        } else {
+            tracing::debug!("Skipping oversized file {} (> {} bytes)", root.display(), max_file_bytes);
         }
     } else {
         for entry in WalkBuilder::new(root)
@@ -290,8 +323,23 @@ pub fn scan_workspace_with_hooks(
                     if let Some(name) = e.file_name().to_str() {
                         if matches!(
                             name,
-                            "target" | "node_modules" | ".venv" | "venv" | "__pycache__" | "dist" | "build" | ".next" | ".git"
-                        ) {
+                            "target"
+                                | "node_modules"
+                                | ".venv"
+                                | "venv"
+                                | "__pycache__"
+                                | "dist"
+                                | "build"
+                                | ".next"
+                                | ".git"
+                                | "Middlewares"
+                                | "Third_Party"
+                                | "managed_components"
+                                | "external_libs"
+                                | "vendor"
+                                | "CMSIS"
+                        ) || (name.starts_with("STM32") && name.ends_with("_HAL_Driver"))
+                        {
                             return false;
                         }
                     }
@@ -312,6 +360,12 @@ pub fn scan_workspace_with_hooks(
                 .replace('\\', "/");
             if excludes.is_match(&rel) {
                 continue;
+            }
+            if let Ok(meta) = entry.metadata() {
+                if meta.len() > max_file_bytes as u64 {
+                    tracing::debug!("Skipping oversized file {rel} ({} B > {max_file_bytes} B)", meta.len());
+                    continue;
+                }
             }
             if let Some(lang) = Lang::from_path(path) {
                 files.push((path.to_path_buf(), rel, lang));
@@ -392,6 +446,10 @@ pub fn analyze_source(
     pedantic: bool,
 ) -> anyhow::Result<Vec<Finding>> {
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);
+    if lang == Lang::Cpp && is_generated_c_data_table(source) {
+        tracing::debug!("Skipping generated C/C++ data table {file_label} ({} B)", source.len());
+        return Ok(Vec::new());
+    }
     let mut parser = Parser::new();
     match lang {
         Lang::Python => parser
@@ -431,7 +489,7 @@ pub fn analyze_source(
 
     // 0. Syntax / parse errors (GR000)
     let mut error_locs = Vec::new();
-    collect_error_nodes(tree.root_node(), &mut error_locs);
+    collect_error_nodes(tree.root_node(), lang, source, &mut error_locs);
     let mut seen_err_lines = HashSet::new();
     for (line, col) in error_locs {
         if !seen_err_lines.insert(line) {
@@ -653,15 +711,162 @@ pub fn analyze_source(
     Ok(findings)
 }
 
-fn collect_error_nodes(node: Node, out: &mut Vec<(usize, usize)>) {
-    if node.is_error() {
-        let pos = node.start_position();
-        out.push((pos.row + 1, pos.column + 1));
-        return;
+fn is_generated_c_data_table(source: &str) -> bool {
+    if source.len() < 16_384 {
+        return false;
     }
-    for i in 0..node.child_count() {
-        if let Some(child) = node.child(i) {
-            collect_error_nodes(child, out);
+    let mut commas = 0usize;
+    let mut semis = 0usize;
+    for &b in source.as_bytes() {
+        match b {
+            b',' => commas += 1,
+            b';' => semis += 1,
+            _ => {}
+        }
+    }
+    commas > 4_000 && commas > semis.saturating_mul(50)
+}
+
+fn is_rust_attr_delimiter_error(err_node: Node, source: &str) -> bool {
+    let lines: Vec<&str> = source.lines().collect();
+    let row = err_node.start_position().row;
+    let cur_line = lines.get(row).copied().unwrap_or("");
+    if cur_line.contains("```") {
+        return false;
+    }
+
+    // 0. Macro definition / token_tree raw punctuation tokens (e.g. `($)` in macro_rules!, `quote!(~)`)
+    let mut mcur = err_node.parent();
+    for _ in 0..5 {
+        let Some(p) = mcur else { break };
+        if matches!(p.kind(), "macro_definition" | "token_tree") {
+            return true;
+        }
+        mcur = p.parent();
+    }
+
+    let err_txt = err_node.utf8_text(source.as_bytes()).unwrap_or("").trim_start();
+    let cur_trim = cur_line.trim_start();
+
+    // 1. #[cfg(...)] / #[allow(...)] inside tuple_expression, arguments, array_expression (or aborted paren/bracket container)
+    let mut in_expr_container = false;
+    let mut cur = err_node.parent();
+    for _ in 0..5 {
+        let Some(p) = cur else { break };
+        if matches!(
+            p.kind(),
+            "tuple_expression"
+                | "arguments"
+                | "array_expression"
+                | "call_expression"
+                | "assignment_expression"
+                | "let_declaration"
+                | "return_expression"
+        ) {
+            in_expr_container = true;
+            break;
+        }
+        cur = p.parent();
+    }
+    if in_expr_container && (err_txt.starts_with("#[") || cur_trim.starts_with("#[")) {
+        return true;
+    }
+
+    // 2. Sibling/trailing element broken inside (...) or [...] after an earlier #[cfg line in the same expression
+    if let Some(prev_non_empty) = (row.saturating_sub(6)..row)
+        .rev()
+        .map(|r| lines.get(r).copied().unwrap_or("").trim())
+        .find(|l| !l.is_empty())
+    {
+        if (prev_non_empty.starts_with("#[cfg") || prev_non_empty.starts_with("#[allow"))
+            && in_expr_container
+        {
+            return true;
+        }
+    }
+    if (row.saturating_sub(15)..row).rev().any(|r| {
+        let l = lines.get(r).copied().unwrap_or("").trim_start();
+        l.starts_with("#[cfg")
+    }) {
+        // Check if bounded by enclosing '('..')' or '['..']' without crossing ';'
+        let has_open_paren = (row.saturating_sub(15)..=row).rev().any(|r| {
+            let l = lines[r];
+            (l.contains('(') || l.contains('[')) && !l.contains(';')
+        });
+        let has_close_paren = (row..=(row + 15).min(lines.len().saturating_sub(1))).any(|r| {
+            let l = lines[r];
+            l.contains(')') || l.contains(']')
+        });
+        if has_open_paren && has_close_paren && cur_trim.starts_with("#[") {
+            return true;
+        }
+    }
+
+    // 3. #[cfg(...)] inside struct_pattern / { ... } pattern
+    let mut open_row = None;
+    for r in (row.saturating_sub(25)..=row).rev() {
+        let l = lines.get(r).copied().unwrap_or("");
+        if l.contains('{') {
+            open_row = Some(r);
+            break;
+        }
+        if r < row && (l.contains(';') || l.trim_start().starts_with("fn ")) {
+            return false;
+        }
+    }
+    let Some(open_r) = open_row else { return false };
+
+    let mut close_row = None;
+    for r in row..=(row + 25).min(lines.len().saturating_sub(1)) {
+        let l = lines.get(r).copied().unwrap_or("");
+        if l.contains('}') {
+            close_row = Some(r);
+            break;
+        }
+        if r > row && (l.trim_start().starts_with("fn ") || l.trim_start().starts_with("impl ")) {
+            return false;
+        }
+    }
+    let Some(close_r) = close_row else { return false };
+
+    let open_l = lines[open_r];
+    let close_l = lines[close_r];
+    let is_pattern_ctx = open_l.contains("let ")
+        || open_l.contains("for ")
+        || close_l.contains("} =")
+        || close_l.contains("} =>")
+        || close_l.contains("})");
+    if !is_pattern_ctx {
+        return false;
+    }
+
+    (open_r..=close_r).any(|r| {
+        let segment = if r == open_r {
+            lines[r].split_once('{').map(|(_, after)| after).unwrap_or("")
+        } else if r == close_r {
+            lines[r].split_once('}').map(|(before, _)| before).unwrap_or("")
+        } else {
+            lines[r]
+        };
+        segment.contains("#[cfg")
+    })
+}
+
+fn collect_error_nodes(root: Node, lang: Lang, source: &str, out: &mut Vec<(usize, usize)>) {
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        if node.is_error() {
+            if lang == Lang::Rust && is_rust_attr_delimiter_error(node, source) {
+                continue;
+            }
+            let pos = node.start_position();
+            out.push((pos.row + 1, pos.column + 1));
+            continue;
+        }
+        for i in (0..node.child_count()).rev() {
+            if let Some(child) = node.child(i) {
+                stack.push(child);
+            }
         }
     }
 }
@@ -1655,19 +1860,32 @@ fn inspect_gardawg_node(
                         let dst_base = dst_compact.trim_start_matches('&');
                         let bounded_by_dst_sizeof = len_compact == format!("sizeof({dst_base})")
                             || len_compact == format!("sizeof*{dst_base}");
-                        let mut win_start = node.start_byte().saturating_sub(320);
+                        let mut win_start = node.start_byte().saturating_sub(640);
                         while win_start > 0 && !source.is_char_boundary(win_start) {
                             win_start -= 1;
                         }
                         let before = &source[win_start..node.start_byte()];
                         let len_trim = args[2].trim();
-                        let has_bounds_guard = len_compact.contains("min(") || (len_compact.contains('?') && len_compact.contains(':'))
+                        let len_lower = len_compact.to_ascii_lowercase();
+                        let has_bounds_guard = len_lower.contains("min(") || (len_compact.contains('?') && len_compact.contains(':'))
                             || (before.contains("sizeof(") && (before.contains('<') || before.contains("<=") || before.contains('>')))
                             || before.contains(&format!("{len_trim}<"))
                             || before.contains(&format!("{len_trim} <"))
                             || before.contains(&format!("{len_trim}<="))
                             || before.contains(&format!("{len_trim} <="));
-                        if !bounded_by_dst_sizeof && !has_bounds_guard {
+                        let is_ptr_expr = dst_compact.contains('+')
+                            || dst_compact.contains('-')
+                            || dst_compact.contains('(')
+                            || dst_compact.starts_with('*');
+                        let root_ident = dst_base
+                            .split(['.', '[', '>'])
+                            .filter(|s| !s.is_empty())
+                            .last()
+                            .unwrap_or(dst_base);
+                        let is_known_fixed_array = !is_ptr_expr
+                            && (ctx.cpp_array_sizes.contains_key(dst_base)
+                                || ctx.cpp_array_sizes.contains_key(root_ident));
+                        if (is_known_fixed_array || pedantic) && !bounded_by_dst_sizeof && !has_bounds_guard {
                             push_finding(
                                 findings, source, lang, "GR006-UNCHECKED-MEMCPY-CPP", "gardawg-ast",
                                 Severity::Error, "high", file_label, line, col, snippet.clone(),
@@ -1760,9 +1978,23 @@ fn inspect_gardawg_node(
                             .child_by_field_name("declarator")
                             .and_then(|d| d.utf8_text(source.as_bytes()).ok())
                             .unwrap_or("");
+                        let fn_header = node
+                            .utf8_text(source.as_bytes())
+                            .unwrap_or("")
+                            .split('{')
+                            .next()
+                            .unwrap_or("");
+                        let prev_txt = node
+                            .prev_named_sibling()
+                            .and_then(|s| s.utf8_text(source.as_bytes()).ok())
+                            .unwrap_or("");
+                        let is_weak_hook = fn_header.contains("__weak")
+                            || prev_txt.contains("__weak")
+                            || (fn_header.contains("__attribute__") && fn_header.contains("weak"))
+                            || fn_header.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').any(|w| w == "WEAK");
                         let is_arduino_hook = decl_txt.starts_with("loop(") || decl_txt.starts_with("setup(");
                         let is_header = file_label.ends_with(".h") || file_label.ends_with(".hpp");
-                        if !is_test_or_example_path(file_label) && !is_ctor_init && !is_arduino_hook {
+                        if !is_test_or_example_path(file_label) && !is_ctor_init && !is_arduino_hook && !is_weak_hook {
                             let stmt_cnt = cpp_compound_stmt_count(body);
                             let body_txt = body.utf8_text(source.as_bytes()).unwrap_or("");
                             let body_lower = body_txt.to_ascii_lowercase();
@@ -1869,8 +2101,10 @@ fn cpp_type_elem_bytes(type_text: &str) -> usize {
 }
 
 fn collect_cpp_array_sizes(root: Node, source: &str) -> HashMap<String, usize> {
-    fn walk(node: Node, source: &str, out: &mut HashMap<String, usize>) {
-        if node.kind() == "declaration" {
+    let mut map = HashMap::new();
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        if matches!(node.kind(), "declaration" | "field_declaration") {
             let type_txt = node
                 .child_by_field_name("type")
                 .and_then(|n| n.utf8_text(source.as_bytes()).ok())
@@ -1894,21 +2128,19 @@ fn collect_cpp_array_sizes(root: Node, source: &str) -> HashMap<String, usize> {
                             .and_then(|s| s.trim().parse::<usize>().ok());
                         if let (Some(name), Some(len)) = (name, size_val) {
                             if !name.is_empty() && len > 0 {
-                                out.insert(name, len.saturating_mul(elem_sz));
+                                map.insert(name, len.saturating_mul(elem_sz));
                             }
                         }
                     }
                 }
             }
         }
-        for i in 0..node.child_count() {
+        for i in (0..node.child_count()).rev() {
             if let Some(ch) = node.child(i) {
-                walk(ch, source, out);
+                stack.push(ch);
             }
         }
     }
-    let mut map = HashMap::new();
-    walk(root, source, &mut map);
     map
 }
 
@@ -2379,6 +2611,11 @@ fn inspect_link_call(
     if is_json_ser && ctx.in_loop && !suppress_json_on_link {
         let estimated_json_bytes = 96;
         let budget = evaluate_payload(profile, estimated_json_bytes, effective_hz);
+        let ultra_constrained = matches!(
+            profile.id.as_ref(),
+            "lora-sf12" | "lora-us915-dr0" | "uart-9600" | "rs485-modbus-9600"
+        );
+        if budget.utilization_pct >= 5.0 || budget.fragments_per_message > 1 || ultra_constrained {
         let sev = if budget.exceeds_effective_capacity { Severity::Error } else { Severity::Warning };
         let tier = if budget.exceeds_effective_capacity { "critical" } else { "high" };
 
@@ -2415,6 +2652,7 @@ fn inspect_link_call(
             Some(fix),
             Some(budget),
         );
+        }
     }
 
     // Rule 2: Unframed binary packing on lossy RF profiles (UNFRAMED_LOSSY_PAYLOAD)
@@ -2425,7 +2663,21 @@ fn inspect_link_call(
         Lang::Cpp => false,
     };
 
-    if is_binary_pack && profile.is_lossy_rf() && !ctx.has_framing_in_file {
+    let src_lower = source.to_ascii_lowercase();
+    let has_transport_hint = src_lower.contains("socket")
+        || src_lower.contains("sendto")
+        || src_lower.contains("sendall")
+        || src_lower.contains("serial")
+        || src_lower.contains("ble")
+        || src_lower.contains("lora")
+        || src_lower.contains("gatt")
+        || src_lower.contains("uart")
+        || src_lower.contains("mqtt")
+        || src_lower.contains("radio");
+    let local_disk_only = is_inside_local_disk_or_log(node, source)
+        || (!ctx.local_sink_vars.is_empty() && !has_transport_hint);
+
+    if is_binary_pack && profile.is_lossy_rf() && !ctx.has_framing_in_file && !local_disk_only {
         push_finding(
             findings, source, lang, "UNFRAMED_LOSSY_PAYLOAD", "linkguard-ast",
             Severity::Warning, "high", file_label, line, col, Some(snippet.clone()),
@@ -2470,9 +2722,14 @@ fn inspect_link_call(
         }
     };
 
+    let recv_upper = callee.split('.').next().unwrap_or("").trim().to_ascii_uppercase();
+    let is_debug_macro_recv = recv_upper.starts_with("DEBUG")
+        || recv_upper.starts_with("DBG")
+        || recv_upper.starts_with("LOG_")
+        || recv_upper == "LOG";
     let suppress_send_on_link = (lang == Lang::Cpp
-        && is_radio_rf_profile(profile)
-        && callee.starts_with("Serial"))
+        && ((is_radio_rf_profile(profile) && callee.starts_with("Serial"))
+            || (!is_uart_profile(profile) && is_debug_macro_recv)))
         || ((is_radio_rf_profile(profile) || is_uart_profile(profile))
             && lang != Lang::Cpp
             && (is_pc_receiver_file(file_label) || is_pc_forwarder_call(callee)));
@@ -3093,6 +3350,151 @@ while True:
         let rem = json_f.remediation.as_deref().unwrap_or("");
         assert!(rem.contains("binascii.crc_hqx"), "expected binascii.crc_hqx in snippet, got: {rem}");
         assert!(!rem.contains("zlib.crc32"), "unexpected zlib.crc32 in snippet: {rem}");
+    }
+
+    #[test]
+    fn v064_corpus_false_positive_regressions() {
+        // 1. Rust #[cfg(...)] inside struct destructuring pattern must not trigger GR000
+        let rs_cfg = r#"
+fn decode(x: InitSyn) {
+    let InitSyn {
+        ext_qos_link,
+        #[cfg(feature = "shared-memory")]
+        ext_shm,
+        ext_auth,
+    } = x;
+}
+"#;
+        let rs_f = analyze_source(rs_cfg, Lang::Rust, "src/init.rs", None, 1.0, false).unwrap();
+        assert!(!rs_f.iter().any(|f| f.rule_id.starts_with("GR000")), "unexpected GR000 on Rust #[cfg] struct pattern: {rs_f:?}");
+
+        // 2. __weak and __attribute__((weak)) empty HAL hooks must not trigger GR005-STUB-BODY-CPP
+        let weak_c = r#"
+__weak void HAL_MspInit(void) {}
+__attribute__((weak)) void vApplicationIdleHook(void) {}
+"#;
+        let weak_f = analyze_source(weak_c, Lang::Cpp, "Core/Src/hal_msp.c", None, 1.0, false).unwrap();
+        assert!(!weak_f.iter().any(|f| f.rule_id == "GR005-STUB-BODY-CPP"), "weak hooks flagged as stubs: {weak_f:?}");
+
+        // 3. DEBUG_PRINTER.print on ble-1m must not trigger UNBATCHED_SEND_IN_LOOP
+        let ble = get_profile("ble-1m").unwrap();
+        let dbg_cpp = r#"
+void loop() {
+    DEBUG_PRINTER.print("ok");
+}
+"#;
+        let dbg_f = analyze_source(dbg_cpp, Lang::Cpp, "Adafruit_MQTT.cpp", Some(&ble), 1.0, false).unwrap();
+        assert!(!dbg_f.iter().any(|f| f.rule_id == "UNBATCHED_SEND_IN_LOOP"), "DEBUG_PRINTER flagged on ble-1m: {dbg_f:?}");
+
+        // 4. JSON_IN_LOOP at 0.20 Hz (0.0% util) on ble-1m is suppressed
+        let low_json = r#"
+void eth_mqtt_task(void *pvParameters) {
+    while (1) {
+        snprintf(buf, sizeof(buf), "{\"v\":1}");
+        vTaskDelay(pdMS_TO_TICKS(5000));
+    }
+}
+"#;
+        let low_f = analyze_source(low_json, Lang::Cpp, "main/eth_mqtt_task.cpp", Some(&ble), 10.0, false).unwrap();
+        assert!(!low_f.iter().any(|f| f.rule_id == "JSON_IN_LOOP"), "0% util JSON_IN_LOOP fired on ble-1m: {low_f:?}");
+
+        // 5. Local disk struct.pack without transport APIs must not trigger UNFRAMED_LOSSY_PAYLOAD
+        let disk_py = r#"
+import struct
+with open("model.ggml", "wb") as f:
+    f.write(struct.pack("<I", 42))
+"#;
+        let disk_f = analyze_source(disk_py, Lang::Python, "convert-ggml.py", Some(&ble), 1.0, false).unwrap();
+        assert!(!disk_f.iter().any(|f| f.rule_id == "UNFRAMED_LOSSY_PAYLOAD"), "local file struct.pack flagged: {disk_f:?}");
+
+        // 6. benches/ and fuzz/ treated as non-production paths
+        assert!(is_test_or_example_path("benches/throughput.rs"));
+        assert!(is_test_or_example_path("crates/core/fuzz/fuzz_parse.rs"));
+    }
+
+    #[test]
+    fn v064_oversized_file_rust_expr_cfg_and_memcpy_array_scoping() {
+        // Fix A: scan_workspace skips files > 512 KB cleanly
+        let tmp = std::env::temp_dir().join(format!("gardawg_big_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let mut big = String::from("const unsigned char img[] = {");
+        for _ in 0..160_000 {
+            big.push_str("0xff,");
+        }
+        big.push_str("0x00};\n");
+        assert!(big.len() > DEFAULT_MAX_AST_FILE_BYTES);
+        std::fs::write(tmp.join("img_data.c"), big).unwrap();
+        std::fs::write(tmp.join("ok.c"), "int ok(void) { return 1; }\n").unwrap();
+        let scan = scan_workspace(&tmp, &ScanOptions::default()).unwrap();
+        assert_eq!(scan.files_scanned, 1, "expected oversized C asset to be skipped");
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        // Fix B: Rust #[cfg(...)] inside tuple, arguments, and array expressions must not emit GR000
+        let rs_expr = r#"
+fn test_cfgs() -> Option<(Option<()>,)> {
+    let _linked = Some((
+        #[cfg(not(feature = "no_function"))]
+        None,
+        #[cfg(feature = "no_function")]
+        Option::<()>::None,
+    ));
+    let _arr = [
+        #[cfg(unix)]
+        1,
+        2,
+    ];
+    foo(
+        #[cfg(unix)]
+        1,
+        2,
+    );
+    let _ = _arr;
+    _linked
+}
+"#;
+        let rs_f = analyze_source(rs_expr, Lang::Rust, "src/func/call.rs", None, 1.0, false).unwrap();
+        assert!(!rs_f.iter().any(|f| f.rule_id.starts_with("GR000")), "unexpected GR000 on Rust #[cfg] exprs: {rs_f:?}");
+
+        // Fix C: memcpy on fixed-size array triggers in default mode; pointer arithmetic/params require --pedantic
+        let c_mem = r#"
+#include <string.h>
+#include <stdint.h>
+void crypto_step(uint8_t *iv_out, uint8_t *buffer, const uint8_t *src, size_t n) {
+    uint8_t local[16];
+    memcpy(local, src, n);
+    memcpy(iv_out + 2, src, 2);
+    memcpy((uint8_t*)((uint8_t*)buffer + 4), src, n);
+}
+"#;
+        let def_f = analyze_source(c_mem, Lang::Cpp, "lora_crypto.c", None, 1.0, false).unwrap();
+        let def_mc: Vec<_> = def_f.iter().filter(|f| f.rule_id == "GR006-UNCHECKED-MEMCPY-CPP").collect();
+        assert_eq!(def_mc.len(), 1, "expected only fixed array `local` in default mode, got: {def_mc:?}");
+
+        let ped_f = analyze_source(c_mem, Lang::Cpp, "lora_crypto.c", None, 1.0, true).unwrap();
+        let ped_mc: Vec<_> = ped_f.iter().filter(|f| f.rule_id == "GR006-UNCHECKED-MEMCPY-CPP").collect();
+        assert_eq!(ped_mc.len(), 3, "expected all 3 memcpy calls in pedantic mode, got: {ped_mc:?}");
+
+        // Generated LVGL-style byte table (< 512 KB, > 4000 commas, few semicolons) skips safely
+        let mut tbl = String::from("static const uint8_t img[] = {\n");
+        for _ in 0..5_000 {
+            tbl.push_str("0xf0,");
+        }
+        tbl.push_str("0x00};\n");
+        let tbl_f = analyze_source(&tbl, Lang::Cpp, "img_data.c", None, 1.0, false).unwrap();
+        assert!(tbl_f.is_empty());
+
+        // Rust macro_rules! ($) and quote!(~) must not trigger GR000
+        let rs_mac = r#"
+macro_rules! tok {
+    ($) => { Dollar };
+}
+fn q() {
+    assert_quote!(cx, [Tilde], quote!(~));
+}
+"#;
+        let mac_f = analyze_source(rs_mac, Lang::Rust, "src/generated.rs", None, 1.0, false).unwrap();
+        assert!(!mac_f.iter().any(|f| f.rule_id.starts_with("GR000")), "unexpected GR000 on Rust macro tokens: {mac_f:?}");
     }
 }
 

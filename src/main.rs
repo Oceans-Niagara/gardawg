@@ -525,10 +525,15 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                         .collect();
                     let ent_org = hooks.sarif_org_stamp();
                     let sarif = to_sarif_with_org(&report.findings, &failed_payloads, budgets.as_deref(), ent_org.as_deref());
-                    println!("{}", serde_json::to_string_pretty(&sarif)?);
+                    let rendered = serde_json::to_string_pretty(&sarif)?;
+                    if let Some(ref out_path) = output {
+                        std::fs::write(out_path, format!("{rendered}\n"))?;
+                    } else {
+                        println!("{rendered}");
+                    }
                 }
                 OutputFormat::Text => {
-                    println!(
+                    let mut lines = vec![format!(
                         "Gardawg Check [{}] | files={} | rules={} | profile={} | findings={} (link_failures={}, baseline_suppressed={})",
                         if report.passed { "PASS" } else { "FAIL" },
                         report.files_scanned,
@@ -537,26 +542,32 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                         report.findings_count,
                         report.link_failures_count,
                         report.suppressed_by_baseline
-                    );
+                    )];
                     for p in &report.payload_results {
-                        println!("  [{}] {}: {}", if p.passed { "PASS" } else { "FAIL" }, p.name, p.reason);
+                        lines.push(format!("  [{}] {}: {}", if p.passed { "PASS" } else { "FAIL" }, p.name, p.reason));
                     }
                     for f in &report.findings {
-                        println!(
+                        lines.push(format!(
                             "\n[{}] {} ({}:{}:{})",
                             f.tier.as_deref().unwrap_or("warn").to_uppercase(),
                             f.rule_id,
                             f.file,
                             f.start_line,
                             f.start_col
-                        );
-                        println!("  Message: {}", f.message);
+                        ));
+                        lines.push(format!("  Message: {}", f.message));
                         if let Some(ref rem) = f.remediation {
-                            println!("  Fix:     {rem}");
+                            lines.push(format!("  Fix:     {rem}"));
                         }
                         if let Some(ref hint) = f.suppression_hint {
-                            println!("  Ignore:  {hint}");
+                            lines.push(format!("  Ignore:  {hint}"));
                         }
+                    }
+                    let rendered = lines.join("\n");
+                    if let Some(ref out_path) = output {
+                        std::fs::write(out_path, format!("{rendered}\n"))?;
+                    } else {
+                        println!("{rendered}");
                     }
                 }
             }

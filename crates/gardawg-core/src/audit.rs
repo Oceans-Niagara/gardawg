@@ -170,13 +170,17 @@ pub struct DiffReport {
     pub xor_report: Report,
 }
 
+fn norm_zero(v: f64) -> f64 {
+    if v == 0.0 { 0.0 } else { v }
+}
+
 fn gate(id: &str, verdict: Verdict, metric: f64, threshold: f64, p_adj: Option<f64>, note: &str) -> GateResult {
     GateResult {
         id: id.into(),
         verdict,
-        metric,
-        threshold,
-        p_adjusted: p_adj,
+        metric: norm_zero(metric),
+        threshold: norm_zero(threshold),
+        p_adjusted: p_adj.map(norm_zero),
         note: note.into(),
     }
 }
@@ -451,7 +455,7 @@ pub fn mcv_min_entropy(data: &[u8]) -> f64 {
     for &b in data { counts[b as usize] += 1; }
     let pmax = *counts.iter().max().unwrap_or(&0) as f64 / n;
     let pu = (pmax + 2.576 * (pmax * (1.0 - pmax) / (n - 1.0)).sqrt()).min(1.0);
-    -pu.log2()
+    norm_zero(-pu.log2())
 }
 
 /// SP 800-90B 6.3.2 Binary Collision estimate, bits per bit in [0, 1].
