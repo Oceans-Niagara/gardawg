@@ -154,9 +154,12 @@ jobs:
 
       - name: Install mcp-publisher
         run: |
-          TAG=$(curl -fsSL https://api.github.com/repos/modelcontextprotocol/registry/releases/latest | jq -r .tag_name)
-          VER="${TAG#v}"
-          curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/download/${TAG}/mcp-publisher_linux_amd64.tar.gz" -o mcp-publisher.tar.gz
+          URL=$(curl -fsSL "https://api.github.com/repos/modelcontextprotocol/registry/releases?per_page=10" | \
+            jq -r '[.[] | .assets[] | select(.name == "mcp-publisher_linux_amd64.tar.gz") | .browser_download_url][0] // empty')
+          if [ -z "$URL" ]; then
+            URL="https://github.com/modelcontextprotocol/registry/releases/download/v1.8.24/mcp-publisher_linux_amd64.tar.gz"
+          fi
+          curl -fsSL "$URL" -o mcp-publisher.tar.gz
           tar -xzf mcp-publisher.tar.gz mcp-publisher
           chmod +x mcp-publisher
 
