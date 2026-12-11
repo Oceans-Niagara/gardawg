@@ -1,0 +1,39 @@
+name: Publish MCP Registry
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to publish (e.g. 0.6.4)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish-mcp:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Sync server.json version
+        run: |
+          VER="${{ inputs.version }}"
+          VER="${VER#v}"
+          jq --arg v "$VER" '.version = $v | .packages[0].version = $v' server.json > server.tmp.json
+          mv server.tmp.json server.json
+      - name: Install mcp-publisher
+        run: |
+          URL=$(curl -fsSL "https://api.github.com/repos/modelcontextprotocol/registry/releases?per_page=10" | \
+            jq -r '[.[] | .assets[] | select(.name == "mcp-publisher_linux_amd64.tar.gz") | .browser_download_url][0] // empty')
+          if [ -z "$URL" ]; then
+            URL="https://github.com/modelcontextprotocol/registry/releases/download/v1.8.24/mcp-publisher_linux_amd64.tar.gz"
+          fi
+          curl -fsSL "$URL" -o mcp-publisher.tar.gz
+          tar -xzf mcp-publisher.tar.gz mcp-publisher
+          chmod +x mcp-publisher
+      - name: Publish to Official MCP Registry via OIDC
+        run: |
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish server.json
